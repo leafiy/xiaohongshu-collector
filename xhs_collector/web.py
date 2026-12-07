@@ -2,9 +2,11 @@
 
 Listens on 0.0.0.0 by default so phones and other computers on the same network can open it.
 There is no login: anyone on the network can control it. `--host 127.0.0.1` keeps it local.
+The launcher normally runs it in the background (see __main__.start_background); /api/quit ends it.
 """
 import ipaddress
 import json
+import os
 import re
 import signal
 import socket
@@ -59,6 +61,7 @@ class App:
         self.count = {'value': None, 'error': None, 'busy': False, 'storage': ''}
         self.count_generation = 0
         self.ego_cache = (0.0, None)
+        self.on_quit = lambda: None  # serve() makes this stop the web server
 
     # ------------------------------------------------------------ status
 
@@ -307,6 +310,16 @@ class App:
             collector.stop()
             collector.join(20)
 
+    def quit(self, data=None):
+        """Exit the program. It runs in the background, so this replaces closing its window.
+
+        Answers once a run has stopped, so the caller knows the collecting is over.
+        """
+        print(time.strftime('%H:%M:%S'), '收到退出请求', flush=True)
+        self.shutdown()
+        self.on_quit()
+        return {}
+
 
 class Handler(BaseHTTPRequestHandler):
     server_version = 'xhs-collector'
@@ -315,7 +328,7 @@ class Handler(BaseHTTPRequestHandler):
         '/api/count': 'refresh_count', '/api/storage/test': 'test_storage',
         '/api/schedule/add': 'add_job', '/api/schedule/cancel': 'cancel_job',
         '/api/ego/check': 'ego_check', '/api/ego/open': 'ego_open', '/api/ego/login': 'ego_login',
-        '/api/folder/open': 'folder_open', '/api/folder/pick': 'folder_pick',
+        '/api/folder/open': 'folder_open', '/api/folder/pick': 'folder_pick', '/api/quit': 'quit',
     }
     # These act on the screen of the computer running the console; a remote visitor would never see them.
     local_only = {'folder_open', 'folder_pick'}
@@ -437,14 +450,63 @@ class Server(ThreadingHTTPServer):
         self.server_name, self.server_port = host, port
 
 
-def _console_on(port):
-    """Whether our own console already answers on this port."""
-    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+_LOCAL = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _ping(port):
+    """The ping answer of our own console on this port, or None."""
     try:
-        with opener.open(f'http://127.0.0.1:{port}/api/ping', timeout=2) as response:
-            return json.loads(response.read()).get('app') == 'xhs-collector'
+        with _LOCAL.open(f'http://127.0.0.1:{port}/api/ping', timeout=2) as response:
+            answer = json.loads(response.read())
     except Exception:
-        return False
+        return None
+    return answer if isinstance(answer, dict) and answer.get('app') == 'xhs-collector' else None
+
+
+def find_console(port=DEFAULT_PORT):
+    """Port of our console running on this computer, or None.
+
+    serve() takes the first free port from `port` on, so the search ends at the first free one.
+    """
+    for candidate in range(port, port + PORT_TRIES):
+        if _ping(candidate):
+            return candidate
+        with socket.socket() as probe:
+            try:
+                probe.bind(('127.0.0.1', candidate))
+            except OSError:
+                continue  # another program has it
+        return None
+    return None
+
+
+def quit_console(port):
+    """Ask our console on this port to exit. Returns once its run, if any, has stopped."""
+    origin = f'http://127.0.0.1:{port}'
+    request = urllib.request.Request(origin + '/api/quit', data=b'{}', method='POST', headers={
+        'Content-Type': 'application/json', 'Origin': origin})
+    with _LOCAL.open(request, timeout=60) as response:
+        response.read()
+
+
+def banner(url, lan_urls, loopback):
+    """Where to open the console. Printed by the console itself, or by the launcher that started it."""
+    lines = [f'控制台：{url}']
+    if not loopback:
+        where = '：' + ' 或 '.join(lan_urls) if lan_urls else ''
+        lines.append(f'同一网络的手机、电脑也可以打开{where}')
+        lines.append('控制台没有密码，请只在家里、公司等可信的网络中使用。只允许本机访问：加参数 --host 127.0.0.1')
+    return lines
+
+
+def _report_ready(path, info):
+    """Tell the launcher that started this console where to find it (see __main__.start_background)."""
+    if not path:
+        return
+    path = Path(path)
+    temp = path.with_name(path.name + '.tmp')
+    temp.write_text(json.dumps(info, ensure_ascii=False), encoding='utf-8')
+    os.replace(temp, path)
 
 
 def _host_names():
@@ -453,14 +515,21 @@ def _host_names():
     return {name, name.split('.')[0]} - {''}
 
 
-def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, open_browser=True):
+def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, open_browser=True, ready_file=None):
+    """Run the console in this process until /api/quit, Ctrl+C or SIGTERM.
+
+    ready_file: set by the launcher that started this process in the background. Where the console
+    is (or that one was already running) is written there, and the terminal hints are left out.
+    """
     loopback = host in LOOPBACK
     server, error = None, None
     for candidate in range(port, port + PORT_TRIES):
         # Ask first: on macOS a wildcard bind can succeed beside a console bound to 127.0.0.1.
-        if _console_on(candidate):
+        running = _ping(candidate)
+        if running:
             url = f'http://127.0.0.1:{candidate}/'
             print(f'控制台已经在运行：{url}', flush=True)
+            _report_ready(ready_file, {'url': url, 'existing': True, 'version': running.get('version', '')})
             if open_browser:
                 webbrowser.open(url)
             return
@@ -483,17 +552,19 @@ def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, open_browser=True):
     server.host_names = _host_names()
     url = f'http://127.0.0.1:{server.server_port}/'
     print(f'小红书采集器 v{__version__}', flush=True)
-    print(f'控制台：{url}', flush=True)
-    if not loopback:
-        where = '：' + ' 或 '.join(lan_urls) if lan_urls else ''
-        print(f'同一网络的手机、电脑也可以打开{where}', flush=True)
-        print('控制台没有密码，请只在家里、公司等可信的网络中使用。只允许本机访问：加参数 --host 127.0.0.1', flush=True)
-    print('保持这个窗口打开；关闭窗口或按 Ctrl+C 会停止采集。', flush=True)
+    for line in banner(url, lan_urls, loopback):
+        print(line, flush=True)
+    if ready_file is None:
+        print('保持这个窗口打开；关闭窗口或按 Ctrl+C 会停止采集。', flush=True)
+    # A moment later, so the answer to /api/quit goes out before the process ends.
+    app.on_quit = lambda: threading.Timer(0.5, server.shutdown).start()
     app.refresh_count()
     threading.Thread(target=app.scheduler, name='scheduler', daemon=True).start()
     if open_browser:
         threading.Timer(0.8, webbrowser.open, args=(url,)).start()
     signal.signal(signal.SIGTERM, signal.default_int_handler)
+    # The socket already listens, so requests from here on wait for serve_forever instead of failing.
+    _report_ready(ready_file, {'url': url, 'lan_urls': lan_urls, 'loopback': loopback, 'version': __version__})
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
@@ -501,3 +572,4 @@ def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, open_browser=True):
     finally:
         app.shutdown()
         server.server_close()
+        print(time.strftime('%H:%M:%S'), '控制台已退出', flush=True)

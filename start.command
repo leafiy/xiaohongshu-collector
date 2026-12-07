@@ -1,5 +1,6 @@
 #!/bin/bash
-# macOS：双击启动（或在终端运行 ./start.command）。参数会传给程序，例如 ./start.command check
+# macOS：双击启动（或在终端运行 ./start.command）。控制台在后台运行，关闭终端也不会停。
+# 参数会传给程序，例如 ./start.command check；./start.command stop 退出后台的控制台
 cd "$(dirname "$0")" || exit 1
 export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
 
