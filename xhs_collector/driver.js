@@ -1,34 +1,69 @@
 // Runs inside `ego-browser nodejs` (ego lite). Python prepends `const input = {...};`
 // and reads the single `XHS_RESULT:<base64 JSON>` line printed at the end.
 // Stop markers are built by concatenation so they never appear verbatim in echoed source.
-const task = await taskSpace("小红书采集");
+const SPACE = input.space || "小红书采集";
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const stop = (reason) => Error("XHS_STOP_" + reason);
+let task = null;
+
+async function spaceState() {
+  const entry = (await listTaskSpaces()).find((s) => s.name === SPACE);
+  return entry ? { id: entry.id, ownership: entry.ownership } : null;
+}
+
+// ego lite records who controls each task space. Work in ours only while ego lists it as the
+// Agent's. Take it back from the user only on a request the user made in the console: `resume`
+// for a space we handed off (login, verification), `claim` once the user agreed to give back a
+// space they took over themselves.
+async function openSpace() {
+  const entry = await spaceState();
+  if (!entry) return await taskSpace(SPACE);
+  if (entry.ownership === "agent") return await taskSpace(entry.id);
+  if (entry.ownership === "agentDelegatedToUser") {
+    if (input.resume) return await takeOverTaskSpace(entry.id);
+    throw stop("handed_off");
+  }
+  if (input.claim) return await claimTaskSpace(entry.id);
+  throw stop("user_owned");
+}
 
 // ego lite names new tabs itself (p1, p2, ...), so newPage() cannot be asked for a given name:
 // looking for a fixed name and calling newPage() when it is missing opens one more tab on every
-// call once that tab was closed, until ego lite refuses to open more. Use the two lowest-numbered
-// tabs instead: the first shows search results, the second notes and author pages. Close the rest,
-// which also clears tabs left behind by older versions.
-async function tabs() {
+// call once that tab was closed, until ego lite refuses to open more. Use the lowest-numbered
+// tabs instead and close the rest. In the collector space the first shows search results, the
+// second notes and author pages. After a claim no tab has a name yet: adopt the tabs the
+// collector opened earlier, never the user's own, and leave the user's tabs open.
+async function tabs(count) {
   const number = (label) => Number(String(label).replace(/\D/g, "")) || 0;
-  const labels = async () => (await task.pages()).map((p) => p.label).sort((a, b) => number(a) - number(b));
-  let open = await labels();
-  for (const label of open.slice(2)) await task.page(label).close().catch(() => {});
-  if (open.length < 2) {
-    for (let i = open.length; i < 2; i++) await task.newPage();
-    open = await labels();
-    if (open.length < 2) throw Error("ego lite did not open the tabs the collector needs");
+  const managed = async () => (await task.pages()).sort((a, b) => number(a.label) - number(b.label));
+  let pages = await managed();
+  if (pages.length < count) {
+    const ours = (await task.tabs()).filter((t) => !t.label && t.openedBy === "agent");
+    for (const t of ours.slice(0, count - pages.length)) await task.adopt(t.page);
+    for (let i = (await managed()).length; i < count; i++) await task.newPage();
+    pages = await managed();
+    if (pages.length < count) throw Error("ego lite did not open the tabs the collector needs");
   }
-  return { search: task.page(open[0]), work: task.page(open[1]) };
+  for (const page of pages.slice(count)) {
+    try {
+      await (page.openedBy === "agent" ? page.close() : task.release(page.label));
+    } catch {
+      // A tab that cannot be closed or released only costs one slot; keep going.
+    }
+  }
+  return pages.slice(0, count);
 }
 
 // Stop at once on a login wall or a verification page; never try to get around them.
 async function gate(page) {
   const state = await page.evaluate(() => {
+    // Xiaohongshu sends blocked visitors to /website-login/captcha or /website-login/error.
+    if (/^\/website-login\/(captcha|error)/.test(location.pathname)) return "restriction";
     const text = document.body ? document.body.innerText : "";
     if (/登录后查看|登录后浏览|手机号登录/.test(text)) return "login";
-    if (/安全验证|访问频繁|访问受限|安全限制|请完成验证|访问异常|操作过于频繁|请求过于频繁/.test(text)) return "restriction";
+    if (/安全验证|访问频繁|访问受限|安全限制|请完成验证|访问异常|操作过于频繁|请求过于频繁|频次异常|请勿频繁操作|IP存在风险|切换可靠网络/.test(text)) {
+      return "restriction";
+    }
     return "";
   });
   if (state) throw stop(state);
@@ -36,7 +71,7 @@ async function gate(page) {
 
 // A tab may still show the login wall from an earlier session; check pages only after loading them.
 async function searchNotes() {
-  const { search } = await tabs();
+  const [search] = await tabs(2);
   // Load more results only while the tab still shows this keyword (it may have been closed and replaced).
   const continuing = !input.navigate && await search.evaluate(() =>
     location.pathname === "/search_result" ? new URLSearchParams(location.search).get("keyword") : null) === input.kw;
@@ -62,12 +97,17 @@ async function searchNotes() {
     if (hits.length) return hits;
     const empty = await search.evaluate(() => /暂无搜索结果|没有找到相关笔记/.test(document.body.innerText));
     if (empty) return [];
-    if (Date.now() >= deadline) throw stop("search_timeout");
+    if (Date.now() >= deadline) {
+      // Say what the page shows instead, so a restriction this script does not recognise is visible.
+      const shown = await search.evaluate(() =>
+        (location.pathname + " " + document.body.innerText).replace(/\s+/g, " ").trim().slice(0, 120));
+      throw stop("search_timeout|" + shown);
+    }
   }
 }
 
 async function readNote() {
-  const { work: page } = await tabs();
+  const [, page] = await tabs(2);
   await page.goto(input.url);
   await delay(2100);
   await gate(page);
@@ -109,9 +149,9 @@ async function readNote() {
   return note;
 }
 
-// Reads the comments of the note open in the work tab (call readNote first).
+// Reads the comments of the note open in the second tab (call readNote first).
 async function readComments() {
-  const { work: page } = await tabs();
+  const [, page] = await tabs(2);
   const limit = Math.max(1, Math.min(200, Number(input.limit) || 50));
   const deadline = Date.now() + (Number(input.deadline_ms) || 60000);
   const seen = new Map();
@@ -179,7 +219,7 @@ async function readComments() {
 }
 
 async function readAuthor() {
-  const { work: page } = await tabs();
+  const [, page] = await tabs(2);
   await page.goto(input.url);
   await delay(1800);
   await gate(page);
@@ -201,7 +241,45 @@ async function readAuthor() {
   });
 }
 
-const operations = { search: searchNotes, note: readNote, comments: readComments, author: readAuthor };
+// The login space shows the explore page; the console reads the login state from it.
+async function loginState() {
+  const [page] = await tabs(1);
+  await page.goto("https://www.xiaohongshu.com/explore");
+  await delay(1500);
+  const state = await page.evaluate(() => {
+    if (location.hostname !== "www.xiaohongshu.com") return "unknown";
+    if (/^\/website-login\/(captcha|error)/.test(location.pathname)) return "verify";
+    const text = document.body.innerText;
+    const visible = (e) => e && e.getClientRects().length;
+    if (/安全验证|请完成验证/.test(text)) return "verify";
+    if (/手机号登录|扫码登录|登录后查看/.test(text)) return "login";
+    if ([...document.querySelectorAll('a[href*="/user/profile/"]')].some((e) => visible(e) && e.innerText.trim() === "我")) return "ok";
+    if ([...document.querySelectorAll("button,a")].some((e) => visible(e) && e.innerText.trim() === "登录")) return "login";
+    return "unknown";
+  });
+  // Leave the page to the user when they have to log in or verify there.
+  if (state !== "ok") await task.handOff();
+  return state;
+}
+
+// Opens the explore page in the login space and gives the space to the user to log in.
+async function loginOpen() {
+  const [page] = await tabs(1);
+  await page.goto("https://www.xiaohongshu.com/explore");
+  await task.handOff();
+  return true;
+}
+
+async function handOff() {
+  await task.handOff();
+  return true;
+}
+
+const operations = {
+  search: searchNotes, note: readNote, comments: readComments, author: readAuthor,
+  login: loginState, login_open: loginOpen, handoff: handOff, space: spaceState,
+};
 if (!operations[input.op]) throw Error("unknown operation: " + input.op);
+if (input.op !== "space") task = await openSpace();
 const result = await operations[input.op]();
 console.log("XHS_RESULT:" + Buffer.from(JSON.stringify(result ?? null)).toString("base64"));

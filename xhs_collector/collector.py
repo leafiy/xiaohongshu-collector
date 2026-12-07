@@ -15,7 +15,7 @@ import traceback
 import uuid
 
 from . import media
-from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
+from .ego import COLLECT_SPACE, Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .settings import SAFE_INTERVAL, image_folder
 from .storage import UPDATED, StorageError, open_store
 from .system import keep_awake
@@ -56,9 +56,10 @@ def short_error(exc):
 
 
 class Collector(threading.Thread):
-    def __init__(self, settings, origin='manual', echo=True):
+    def __init__(self, settings, origin='manual', echo=True, takeover=None):
         super().__init__(name='xhs-collector', daemon=True)
         self.settings = settings
+        self.takeover = takeover  # see Browser: resume / claim the ego lite task space on the first call
         self.echo = echo
         self.stop_event = threading.Event()
         self.lock = threading.Lock()
@@ -139,6 +140,10 @@ class Collector(threading.Thread):
             result = '已停止'
         except (Abort, EgoError, StorageError) as exc:
             result, level = str(exc), 'error'
+            # Leave the page to the user in ego lite: they can verify or look around there, and the
+            # next start in the console takes the space back without asking.
+            if isinstance(exc, (Abort, Blocked)) and self.browser is not None and self.browser.hand_off():
+                result += f'已把 ego lite 中的「{COLLECT_SPACE}」交给你，可直接在其中处理；处理好后点「开始采集」继续。'
         except Exception as exc:  # keep the console alive and show the cause
             traceback.print_exc()
             result, level = '意外错误：' + short_error(exc), 'error'
@@ -155,7 +160,7 @@ class Collector(threading.Thread):
 
     def _run(self):
         s = self.settings
-        self.browser = Browser(self.stop_event)
+        self.browser = Browser(self.stop_event, self.takeover)
         self._check()
         self._set(message='正在打开数据存储…')
         self.store = open_store(s)

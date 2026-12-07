@@ -457,8 +457,23 @@ async function api(path, body) {
   const response = await fetch(path, init);
   let data = {};
   try { data = await response.json(); } catch (_) { /* empty body */ }
-  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
+  if (!response.ok) {
+    const error = new Error(data.error || `请求失败（${response.status}）`);
+    error.claim = Boolean(data.claim);
+    throw error;
+  }
   return data;
+}
+
+// ego lite counts a task space as the user's once they worked in it; take it back only if they agree.
+async function claimable(path, body) {
+  try {
+    return await api(path, body);
+  } catch (error) {
+    if (!error.claim) throw error;
+    if (!confirm(error.message)) throw new Error('已取消：ego lite 中的任务空间仍由你控制');
+    return await api(path, { ...body, claim: true });
+  }
 }
 
 function toast(text, kind = '') {
@@ -825,7 +840,7 @@ function loop() {
 async function probeLogin(silent) {
   $('loginText').textContent = '正在检查（会在 ego lite 中打开小红书首页）…';
   try {
-    const result = await api('/api/ego/login', {});
+    const result = silent ? await api('/api/ego/login', { silent: true }) : await claimable('/api/ego/login', {});
     ui.login = { code: result.login, text: result.message };
     $('loginText').textContent = result.message;
   } catch (error) {
@@ -874,7 +889,7 @@ $('startStop').onclick = () => busy($('startStop'), async () => {
   const safe = ui.data ? ui.data.limits.safe_interval : 60;
   if (form.interval_seconds !== null && form.interval_seconds < safe && !confirm(
     `采集间隔是 ${form.interval_seconds} 秒，低于 1 分钟。\n\n采集过快可能触发小红书风控：出现滑块验证、搜索受限，严重时账号会被限制。\n\n确定用这个速度开始吗？`)) return;
-  await api('/api/start', form);
+  await claimable('/api/start', form);
   await refresh();
   if (ui.data) fillForm(ui.data.settings);
   toast('已开始采集', 'ok');
@@ -889,7 +904,7 @@ $('egoRecheck').onclick = () => busy($('egoRecheck'), async () => {
 });
 
 $('loginOpen').onclick = () => busy($('loginOpen'), async () => {
-  const result = await api('/api/ego/open', {});
+  const result = await claimable('/api/ego/open', {});
   $('loginText').textContent = result.message;
 });
 $('loginProbe').onclick = () => busy($('loginProbe'), () => probeLogin(false));

@@ -167,6 +167,16 @@ class App:
         return {'settings': new, 'restart_needed': restart}
 
     def start(self, data=None, origin='manual', snapshot=None):
+        # A run the user starts here may take the ego lite task space back from them: without asking
+        # after we handed it over (login, verification), after asking if they took it over themselves.
+        # Scheduled runs never do; they stop if the space is not ours.
+        takeover = None
+        if origin == 'manual':
+            claim = bool((data or {}).get('claim'))
+            owner = ego.space_owner(ego.COLLECT_SPACE)
+            if owner not in (None, 'agent', 'agentDelegatedToUser') and not claim:
+                raise ego.NeedsClaim(ego.claim_question(ego.COLLECT_SPACE))
+            takeover = {'resume': True, 'claim': claim}
         with self.lock:
             if self.closing:
                 raise UserError('控制台正在关闭')
@@ -181,7 +191,7 @@ class App:
             if not self.ego(fresh=True)['installed']:
                 raise UserError(ego.MISSING)
             self._reap()
-            collector = Collector(dict(snapshot), origin=origin)
+            collector = Collector(dict(snapshot), origin=origin, takeover=takeover)
             collector.start()
             self.collector = collector
         return {}
@@ -251,12 +261,13 @@ class App:
         return {'ego': status}
 
     def ego_open(self, data):
-        return {'message': ego.open_login_page()}
+        return {'message': ego.open_login_page(claim=bool(data.get('claim')))}
 
     def ego_login(self, data):
         if self.running():
             raise UserError('采集进行中，为避免打扰采集页面，暂不检查登录状态')
-        code, text = ego.login_status()
+        # The automatic check when the console opens must not take the login page from the user.
+        code, text = ego.login_status(resume=not data.get('silent'), claim=bool(data.get('claim')))
         return {'login': code, 'message': text}
 
     # ------------------------------------------------------------ folders
@@ -401,6 +412,8 @@ class Handler(BaseHTTPRequestHandler):
             if not isinstance(data, dict):
                 raise UserError('请求格式无效')
             result = getattr(self.server.app, name)(data)
+        except ego.NeedsClaim as exc:  # the console asks the user, then repeats with claim: true
+            return self._json({'error': str(exc), 'claim': True}, 409)
         except (UserError, config.SettingsError, StorageError, ego.EgoError) as exc:
             return self._json({'error': str(exc)}, 400)
         except ValueError:

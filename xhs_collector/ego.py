@@ -16,12 +16,14 @@ from pathlib import Path
 from .paths import IS_MAC, IS_WINDOWS
 
 DOWNLOAD_URL = 'https://lite.ego.app/download'
-EXPLORE_URL = 'https://www.xiaohongshu.com/explore'
 DRIVER = Path(__file__).resolve().parent / 'driver.js'
+COLLECT_SPACE = '小红书采集'   # ego lite task space names, also set in driver.js
+LOGIN_SPACE = '小红书登录检查'
 MISSING = '未检测到 ego lite。请先从 https://lite.ego.app/download 下载安装，打开一次完成首次设置，再回来开始采集。'
 
 _RESULT = re.compile(r'XHS_RESULT:([A-Za-z0-9+/=]+)')
 _UNAVAILABLE = re.compile(r'(?m)Error: NOTE_UNAVAILABLE\s*$')
+_SEARCH_TIMEOUT = re.compile(r'XHS_STOP_search_timeout\|(.*)')
 
 
 class EgoError(Exception):
@@ -34,6 +36,14 @@ class EgoMissing(EgoError):
 
 class Blocked(EgoError):
     """Xiaohongshu asks to log in or shows a verification page. Collecting must stop."""
+
+
+class NotInControl(EgoError):
+    """ego lite lists the task space as the user's, or as handed to the user. Leave it alone."""
+
+
+class NeedsClaim(EgoError):
+    """The user took over a task space they asked us to use. Ask them before taking it back."""
 
 
 class BrowserError(EgoError):
@@ -161,15 +171,67 @@ def run_once(script, timeout=45):
     return _communicate(_launch(exe), script, timeout)
 
 
+def _script(op, args, driver=None):
+    return ('const input = ' + json.dumps(dict(op=op, **args)) + ';\n'
+            + (driver or DRIVER.read_text(encoding='utf-8')))
+
+
+def claim_question(space):
+    return (f'ego lite 中的「{space}」任务空间现在由你控制（你在其中打开过页面或接管过它）。\n\n'
+            '要让本程序收回它继续使用吗？你自己打开的标签页会保留。')
+
+
+_NEXT_STEP = {COLLECT_SPACE: '点「开始采集」', LOGIN_SPACE: '点「检查登录状态」'}
+
+
+def _outcome(op, output, args):
+    """The value a driver.js operation printed, or the matching exception."""
+    match = _RESULT.search(output)
+    if match:
+        return json.loads(base64.b64decode(match.group(1)).decode('utf-8'))
+    space = args.get('space') or COLLECT_SPACE
+    next_step = _NEXT_STEP.get(space, '重新操作')
+    if 'XHS_STOP_user_owned' in output:
+        if args.get('resume') and not args.get('claim'):
+            raise NeedsClaim(claim_question(space))
+        raise NotInControl(f'ego lite 中的「{space}」任务空间现在由你控制，本程序没有动它。'
+                           f'处理好后回到控制台{next_step}，确认后收回。')
+    if 'XHS_STOP_handed_off' in output:
+        raise NotInControl(f'ego lite 中的「{space}」任务空间已交给你处理（登录或验证），本程序没有动它。'
+                           f'处理好后回到控制台{next_step}即可继续。')
+    if 'XHS_STOP_login' in output:
+        raise Blocked('小红书要求登录。请点「打开 ego 登录页」扫码登录后，再重新开始。')
+    if 'XHS_STOP_restriction' in output:
+        raise Blocked('小红书出现了安全验证或访问限制。请在 ego lite 中手动完成验证，'
+                      '休息一段时间并调大采集间隔后再开始。')
+    match = _SEARCH_TIMEOUT.search(output)
+    if match:
+        raise BrowserError('搜索页 20 秒内没有加载出笔记，页面显示：' + match.group(1).strip()[:120])
+    if op == 'note' and _UNAVAILABLE.search(output):
+        raise NoteUnavailable('笔记无法打开')
+    raise BrowserError(summarize(output))
+
+
+def space_owner(space):
+    """Who controls the task space in ego lite ('agent', 'agentDelegatedToUser', 'user', ...),
+    or None while it does not exist."""
+    args = {'space': space}
+    entry = _outcome('space', run_once(_script('space', args), 45), args)
+    return entry.get('ownership') if isinstance(entry, dict) else None
+
+
 class Browser:
     """Runs driver.js operations for one collection run. Thread-safe cancel()."""
 
-    def __init__(self, stop_event):
+    def __init__(self, stop_event, takeover=None):
         self.exe = find_ego()
         if not self.exe:
             raise EgoMissing(MISSING)
         self.driver = DRIVER.read_text(encoding='utf-8')
         self.stop_event = stop_event
+        # resume / claim for the first call only, when the user started the run in the console;
+        # later calls stop if the user takes the space over while the run is going.
+        self.takeover = dict(takeover or {})
         self._lock = threading.Lock()
         self._proc = None
 
@@ -179,7 +241,9 @@ class Browser:
                 _kill(self._proc)
 
     def call(self, op, timeout, **args):
-        script = 'const input = ' + json.dumps(dict(op=op, **args)) + ';\n' + self.driver
+        args = dict(self.takeover, space=COLLECT_SPACE, **args)
+        self.takeover = {}
+        script = _script(op, args, self.driver)
         with self._lock:
             if self.stop_event.is_set():
                 raise Cancelled()
@@ -191,19 +255,15 @@ class Browser:
                 self._proc = None
         if self.stop_event.is_set():
             raise Cancelled()
-        match = _RESULT.search(output)
-        if match:
-            return json.loads(base64.b64decode(match.group(1)).decode('utf-8'))
-        if 'XHS_STOP_login' in output:
-            raise Blocked('小红书要求登录。请点「打开 ego 登录页」扫码登录后，再重新开始。')
-        if 'XHS_STOP_restriction' in output:
-            raise Blocked('小红书出现了安全验证或访问限制。请在 ego lite 中手动完成验证，'
-                          '休息一段时间并调大采集间隔后再开始。')
-        if 'XHS_STOP_search_timeout' in output:
-            raise BrowserError('搜索页 20 秒内没有加载出笔记')
-        if op == 'note' and _UNAVAILABLE.search(output):
-            raise NoteUnavailable('笔记无法打开')
-        raise BrowserError(summarize(output))
+        return _outcome(op, output, args)
+
+    def hand_off(self):
+        """Give the collector's task space to the user to deal with the page there. True if done."""
+        try:
+            self.call('handoff', 30)
+        except (EgoError, Cancelled):
+            return False
+        return True
 
 
 # ---------------------------------------------------------------- readiness and login
@@ -219,100 +279,47 @@ def check_ready():
     return False, 'ego lite 没有正常响应，请打开 ego lite 完成首次设置。详情：' + summarize(output)
 
 
-LOGIN_SCRIPT = r'''
-const t = await taskSpace("小红书登录检查");
-const pages = await t.pages();
-const p = pages.length ? t.page(pages[0].label) : await t.newPage();
-await p.goto("https://www.xiaohongshu.com/explore");
-await new Promise((r) => setTimeout(r, 1500));
-const state = await p.evaluate(() => {
-  if (location.hostname !== "www.xiaohongshu.com") return "unknown";
-  const text = document.body.innerText;
-  const visible = (e) => e && e.getClientRects().length;
-  if (/安全验证|请完成验证/.test(text)) return "verify";
-  if (/手机号登录|扫码登录|登录后查看/.test(text)) return "login";
-  if ([...document.querySelectorAll('a[href*="/user/profile/"]')].some((e) => visible(e) && e.innerText.trim() === "我")) return "ok";
-  if ([...document.querySelectorAll("button,a")].some((e) => visible(e) && e.innerText.trim() === "登录")) return "login";
-  return "unknown";
-});
-console.log("LOGIN_STATE:" + state);
-'''
-
 LOGIN_TEXT = {
     'ok': '已登录',
-    'login': '未登录：请点「打开 ego 登录页」，在页面中点「登录」，用小红书 App 扫码',
-    'verify': '需要安全验证：请在 ego lite 的小红书页面中手动完成',
+    'login': '未登录：请点「打开 ego 登录页」，在 ego lite 中点页面上的「登录」，用小红书 App 扫码',
+    'verify': '需要安全验证：请点「打开 ego 登录页」，在 ego lite 的页面中手动完成',
     'unknown': '无法确认，请在 ego lite 中查看小红书页面',
 }
 
 
-def login_status():
-    """(code, text). Opens the explore page in a separate ego task space."""
-    output = run_once(LOGIN_SCRIPT, 60)
-    for line in output.splitlines():
-        if 'LOGIN_STATE:' in line:
-            code = line.split('LOGIN_STATE:', 1)[1].strip()
-            if code in LOGIN_TEXT:
-                return code, LOGIN_TEXT[code]
-    raise BrowserError('无法读取 ego lite 页面，请确认 ego lite 已打开。详情：' + summarize(output))
+def _login_call(op, resume, claim):
+    args = {'space': LOGIN_SPACE, 'resume': resume, 'claim': claim}
+    try:
+        return _outcome(op, run_once(_script(op, args), 60), args)
+    except BrowserError as exc:
+        raise BrowserError(f'无法读取 ego lite 页面，请确认 ego lite 已打开。详情：{exc}') from None
 
 
-def _windows_app():
-    """ego lite's own window program; the installer location is not documented, so look around."""
-    roots = []
-    for var in ('LOCALAPPDATA', 'PROGRAMFILES', 'PROGRAMFILES(X86)'):
-        base = os.getenv(var)
-        if base:
-            roots += [Path(base), Path(base) / 'Programs']
-    for root in roots:
+def login_status(resume=True, claim=False):
+    """(code, text) read from the explore page in the login task space. When the user has to act,
+    the space is handed to them. `resume` takes it back first; pass it only for a user's click."""
+    try:
+        code = _login_call('login', resume, claim)
+    except NotInControl as exc:
+        return 'unknown', str(exc)
+    if code in LOGIN_TEXT:
+        return code, LOGIN_TEXT[code]
+    raise BrowserError('无法读取小红书登录状态，请在 ego lite 中查看小红书页面')
+
+
+def open_login_page(claim=False):
+    """Open Xiaohongshu in the login task space and hand that space to the user.
+
+    The page is opened through ego lite's script interface on purpose: opening a URL in the app
+    puts the tab into whichever window is in front, which may be the collector's own task space,
+    and ego lite then counts that space as the user's."""
+    _login_call('login_open', True, claim)
+    if IS_MAC:  # bring ego lite to the front; on Windows starting it again would open a new window
+        app = next((str(apps / 'ego lite.app') for apps in (Path('/Applications'), Path.home() / 'Applications')
+                    if (apps / 'ego lite.app').is_dir()), 'ego lite')
         try:
-            folders = [f for f in root.glob('ego*') if f.is_dir()]
-        except OSError:
-            continue
-        for folder in folders:
-            for exe in sorted(folder.glob('*.exe')):
-                name = exe.name.lower()
-                if name.startswith('ego') and not any(w in name for w in ('browser', 'uninst', 'update', 'setup')):
-                    return exe
-    return None
-
-
-def _windows_shortcut():
-    for var in ('APPDATA', 'PROGRAMDATA'):
-        base = os.getenv(var)
-        if not base:
-            continue
-        menu = Path(base) / 'Microsoft' / 'Windows' / 'Start Menu' / 'Programs'
-        try:
-            for link in menu.rglob('ego*.lnk'):
-                return link
-        except OSError:
-            continue
-    return None
-
-
-def open_login_page():
-    """Open Xiaohongshu in a visible ego lite window on this computer."""
-    manual = '请手动打开 ego lite，访问 www.xiaohongshu.com，点「登录」后用小红书 App 扫码。'
-    if IS_MAC:
-        app = 'ego lite'
-        for apps in (Path('/Applications'), Path.home() / 'Applications'):
-            if (apps / 'ego lite.app').is_dir():
-                app = str(apps / 'ego lite.app')
-                break
-        result = subprocess.run(['/usr/bin/open', '-a', app, EXPLORE_URL], capture_output=True, timeout=15)
-        if result.returncode:
-            raise EgoError('未能打开 ego lite。' + manual)
-        return '已在 ego lite 中打开小红书。请点页面上的「登录」并用小红书 App 扫码，然后点「检查登录状态」。'
-    if IS_WINDOWS:
-        exe = _windows_app()
-        if exe:
-            subprocess.Popen([str(exe), EXPLORE_URL], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, close_fds=True,
-                             creationflags=subprocess.DETACHED_PROCESS | subprocess.CREATE_NEW_PROCESS_GROUP)
-            return '已在 ego lite 中打开小红书。请点页面上的「登录」并用小红书 App 扫码，然后点「检查登录状态」。'
-        link = _windows_shortcut()
-        if link:
-            os.startfile(str(link))  # noqa: S606 - the Start menu shortcut of ego lite
-            return '已打开 ego lite。' + manual
-    raise EgoError(manual)
+            subprocess.run(['/usr/bin/open', '-a', app], capture_output=True, timeout=15)
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return (f'已在 ego lite 的「{LOGIN_SPACE}」中打开小红书并交给你操作。请点页面上的「登录」，'
+            '用小红书 App 扫码，然后回到这里点「检查登录状态」。')
