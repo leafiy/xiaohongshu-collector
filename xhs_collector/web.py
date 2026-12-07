@@ -1,11 +1,13 @@
 """Local web console: settings, start/stop, live progress, scheduled starts.
 
-Listens on 127.0.0.1 by default. `--host 0.0.0.0` opens it to the local network without
-any login, so only do that on a network you trust.
+Listens on 0.0.0.0 by default so phones and other computers on the same network can open it.
+There is no login: anyone on the network can control it. `--host 127.0.0.1` keeps it local.
 """
+import ipaddress
 import json
 import re
 import signal
+import socket
 import socketserver
 import threading
 import time
@@ -24,6 +26,7 @@ from .paths import IS_MAC, IS_WINDOWS
 from .storage import StorageError, count_saved, open_store
 
 STATIC = Path(__file__).resolve().parent / 'static'
+DEFAULT_HOST = '0.0.0.0'
 DEFAULT_PORT = 30144
 PORT_TRIES = 10
 MAX_BODY = 64 * 1024
@@ -43,9 +46,9 @@ def platform_name():
 
 
 class App:
-    def __init__(self, lan=False):
+    def __init__(self, lan_urls=()):
         self.lock = threading.RLock()
-        self.lan = lan
+        self.lan_urls = list(lan_urls)
         self.settings = config.load()
         self.collector = None       # the current or most recent run
         self.reaped = None          # run_id of the last run whose end was handled
@@ -81,7 +84,7 @@ class App:
             jobs = [dict(job['view'], id=key) for key, job in self.jobs.items()]
             return {
                 'app': 'xhs-collector', 'version': __version__, 'platform': platform_name(),
-                'now': time.time(), 'lan': self.lan, 'settings': self.settings,
+                'now': time.time(), 'lan_urls': self.lan_urls, 'settings': self.settings,
                 'image_dir': str(config.image_folder(self.settings)),
                 'limits': {'min_interval': config.MIN_INTERVAL, 'safe_interval': config.SAFE_INTERVAL,
                            'max_comments': config.MAX_COMMENTS},
@@ -289,6 +292,8 @@ class Handler(BaseHTTPRequestHandler):
         '/api/ego/check': 'ego_check', '/api/ego/open': 'ego_open', '/api/ego/login': 'ego_login',
         '/api/folder/open': 'folder_open', '/api/folder/pick': 'folder_pick',
     }
+    # These act on the screen of the computer running the console; a remote visitor would never see them.
+    local_only = {'folder_open', 'folder_pick'}
 
     def log_message(self, *args):
         pass
@@ -310,16 +315,44 @@ class Handler(BaseHTTPRequestHandler):
         self._send(code, body, 'application/json; charset=utf-8')
 
     def _host_ok(self):
-        """On loopback, refuse other host names: blocks DNS-rebinding pages from reaching the API."""
-        if not self.server.loopback:
-            return True
-        port = self.server.server_address[1]
+        """Refuse host names a web page could point at this computer (DNS rebinding).
+
+        A hostile site can make its own domain resolve to this computer, but the browser then
+        sends that domain as Host. IP addresses, .local names and this computer's own name
+        cannot belong to such a site, so on the LAN those are allowed.
+        """
         host = (self.headers.get('Host') or '').lower()
-        return host in {f'{name}:{port}' for name in LOOPBACK}
+        if host.endswith(']') or ':' not in host:
+            name, port = host, '80'
+        else:
+            name, _, port = host.rpartition(':')
+        if not name or port != str(self.server.server_port):
+            return False
+        name = name.strip('[]')
+        if name in LOOPBACK:
+            return True
+        if self.server.loopback:
+            return False
+        if name.endswith('.local') or name in self.server.host_names:
+            return True
+        try:
+            ipaddress.ip_address(name)
+        except ValueError:
+            return False
+        return True
+
+    def _client_local(self):
+        try:
+            return ipaddress.ip_address(self.client_address[0]).is_loopback
+        except ValueError:
+            return False
+
+    def _refuse(self):
+        return self._json({'error': '拒绝访问：请用 IP 地址（如 http://192.168.1.20:端口）或本机名称打开控制台'}, 403)
 
     def do_GET(self):
         if not self._host_ok():
-            return self._json({'error': '拒绝访问'}, 403)
+            return self._refuse()
         path = urlsplit(self.path).path
         app = self.server.app
         if path in ('/', '/index.html'):
@@ -338,11 +371,15 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         # A page from another site cannot forge the Origin header of a browser request.
-        if not self._host_ok() or self.headers.get('Origin') != 'http://' + (self.headers.get('Host') or ''):
+        if not self._host_ok():
+            return self._refuse()
+        if self.headers.get('Origin') != 'http://' + (self.headers.get('Host') or ''):
             return self._json({'error': '拒绝访问'}, 403)
         name = self.routes.get(urlsplit(self.path).path)
         if name is None:
             return self._json({'error': '未找到'}, 404)
+        if name in self.local_only and not self._client_local():
+            return self._json({'error': '只能在运行本程序的电脑上操作，其他设备上请直接填写路径'}, 400)
         try:
             length = int(self.headers.get('Content-Length') or 0)
             if not 0 <= length <= MAX_BODY:
@@ -383,32 +420,47 @@ def _console_on(port):
         return False
 
 
-def serve(host='127.0.0.1', port=DEFAULT_PORT, open_browser=True):
-    lan = host not in LOOPBACK
+def _host_names():
+    """This computer's own name as other devices may type it, e.g. `my-macbook` or `desktop-ab12cd`."""
+    name = socket.gethostname().lower().rstrip('.')
+    return {name, name.split('.')[0]} - {''}
+
+
+def serve(host=DEFAULT_HOST, port=DEFAULT_PORT, open_browser=True):
+    loopback = host in LOOPBACK
     server, error = None, None
     for candidate in range(port, port + PORT_TRIES):
+        # Ask first: on macOS a wildcard bind can succeed beside a console bound to 127.0.0.1.
+        if _console_on(candidate):
+            url = f'http://127.0.0.1:{candidate}/'
+            print(f'控制台已经在运行：{url}', flush=True)
+            if open_browser:
+                webbrowser.open(url)
+            return
         try:
             server = Server((host, candidate), Handler)
             break
         except OSError as exc:
             error = exc
-            if _console_on(candidate):
-                url = f'http://127.0.0.1:{candidate}/'
-                print(f'控制台已经在运行：{url}', flush=True)
-                if open_browser:
-                    webbrowser.open(url)
-                return
     if server is None:
         raise SystemExit(f'无法使用端口 {port}～{port + PORT_TRIES - 1}（{error}）。可以用 --port 指定其他端口。')
 
-    app = App(lan=lan)
+    if loopback:
+        addresses = []
+    else:
+        addresses = system.lan_addresses() if host in ('', '0.0.0.0') else [host]
+    lan_urls = [f'http://{address}:{server.server_port}/' for address in addresses]
+    app = App(lan_urls=lan_urls)
     server.app = app
-    server.loopback = not lan
+    server.loopback = loopback
+    server.host_names = _host_names()
     url = f'http://127.0.0.1:{server.server_port}/'
     print(f'小红书采集器 v{__version__}', flush=True)
     print(f'控制台：{url}', flush=True)
-    if lan:
-        print(f'已允许局域网访问（{host}）。控制台没有登录验证，请只在可信的网络中使用。', flush=True)
+    if not loopback:
+        where = '：' + ' 或 '.join(lan_urls) if lan_urls else ''
+        print(f'同一网络的手机、电脑也可以打开{where}', flush=True)
+        print('控制台没有密码，请只在家里、公司等可信的网络中使用。只允许本机访问：加参数 --host 127.0.0.1', flush=True)
     print('保持这个窗口打开；关闭窗口或按 Ctrl+C 会停止采集。', flush=True)
     app.refresh_count()
     threading.Thread(target=app.scheduler, name='scheduler', daemon=True).start()

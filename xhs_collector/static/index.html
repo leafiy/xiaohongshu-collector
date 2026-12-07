@@ -224,7 +224,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 <header class="topbar">
   <div>
     <h1>小红书采集器</h1>
-    <p class="subtitle">本机采集控制台 <span id="version"></span></p>
+    <p class="subtitle">采集控制台 <span id="version"></span><span id="lanUrl"></span></p>
   </div>
   <div class="chips">
     <span id="egoChip" class="chip">正在检测 ego lite</span>
@@ -584,6 +584,7 @@ function render() {
   const d = ui.data;
   if (!d) return;
   $('version').textContent = 'v' + d.version;
+  $('lanUrl').textContent = d.lan_urls.length ? ` · 局域网访问 ${d.lan_urls.join(' 或 ')}` : '';
   renderEgo(d);
   renderRun(d);
   renderCount(d);

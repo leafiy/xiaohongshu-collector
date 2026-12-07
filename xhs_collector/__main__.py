@@ -85,11 +85,11 @@ def run_in_terminal(args):
 
 def main(argv=None):
     _console_safe()
-    from .web import DEFAULT_PORT
+    from .web import DEFAULT_HOST, DEFAULT_PORT
 
     web_options = argparse.ArgumentParser(add_help=False)
-    web_options.add_argument('--host', default='127.0.0.1',
-                             help='监听地址。默认只允许本机访问；允许局域网访问用 0.0.0.0（无登录验证）')
+    web_options.add_argument('--host', default=DEFAULT_HOST,
+                             help=f'监听地址，默认 {DEFAULT_HOST}：同一网络的设备都能打开（没有密码）。只允许本机访问用 127.0.0.1')
     web_options.add_argument('--port', type=int, default=DEFAULT_PORT, help=f'端口，默认 {DEFAULT_PORT}')
     web_options.add_argument('--no-browser', action='store_true', help='启动后不自动打开浏览器')
 
