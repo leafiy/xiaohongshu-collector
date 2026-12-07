@@ -2,6 +2,8 @@
 
 Flow: for each keyword, search, then open the unseen notes one at a time, spaced by the
 configured interval; scroll for more results until a few screens bring nothing new.
+A run opens each note at most once. With `dedupe` off, notes saved by earlier runs are
+collected again and their saved record is replaced.
 """
 import copy
 import datetime as dt
@@ -15,7 +17,7 @@ import uuid
 from . import media
 from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .settings import SAFE_INTERVAL, image_folder
-from .storage import StorageError, open_store
+from .storage import UPDATED, StorageError, open_store
 from .system import keep_awake
 
 NOTE_URL = 'https://www.xiaohongshu.com/explore/'
@@ -76,7 +78,7 @@ class Collector(threading.Thread):
             'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
             'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
             'keyword_total': len(settings['keywords']), 'keywords': list(settings['keywords']),
-            'saved': 0, 'attempted': 0, 'skipped': 0, 'duplicates': 0, 'failed': 0,
+            'saved': 0, 'updated': 0, 'attempted': 0, 'skipped': 0, 'duplicates': 0, 'failed': 0,
             'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
             'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
@@ -167,6 +169,8 @@ class Collector(threading.Thread):
             self.log(f'图片保存到：{self.image_root}')
         if s['interval_seconds'] < SAFE_INTERVAL:
             self.log(f'采集间隔 {s["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控', 'warn')
+        if not s['dedupe']:
+            self.log('去重已关闭：以前采过的笔记也会重新采集，并用最新数据覆盖原记录')
         while True:
             for index, keyword in enumerate(s['keywords'], 1):
                 self._set(keyword=keyword, keyword_index=index)
@@ -222,7 +226,8 @@ class Collector(threading.Thread):
                 if not hits:
                     self.log(f'「{keyword}」没有搜索结果，跳过', 'warn')
                     return
-                self.log(f'「{keyword}」：首屏 {len(hits)} 条，其中 {len(fresh)} 条未采集')
+                self.log(f'「{keyword}」：首屏 {len(hits)} 条，其中 {len(fresh)} 条'
+                         + ('未采集' if self.settings['dedupe'] else '本次待采集（去重已关闭）'))
             navigate = False
             signature = tuple(hit['id'] for hit in hits)
             stale = stale + 1 if not fresh or signature == previous else 0
@@ -252,7 +257,7 @@ class Collector(threading.Thread):
 
     def _fresh(self, hits):
         unseen = {hit['id'] for hit in hits} - self.seen
-        if unseen:
+        if unseen and self.settings['dedupe']:
             self.seen.update(self.store.known(unseen))
         fresh, ids = [], set()
         for hit in hits:
@@ -276,8 +281,9 @@ class Collector(threading.Thread):
 
     def _note(self, hit, keyword):
         note_id = hit['id']
+        overwrite = not self.settings['dedupe']
         self.seen.add(note_id)
-        with self.store.claim(note_id, self.run_id) as acquired:
+        with self.store.claim(note_id, self.run_id, overwrite=overwrite) as acquired:
             if not acquired:
                 return
             self._bump('attempted')
@@ -296,20 +302,22 @@ class Collector(threading.Thread):
                 return
             self.failures = 0
             self._step(step='保存')
-            inserted = self.store.save(doc)
-        if not inserted:
+            outcome = self.store.save(doc, overwrite=overwrite)
+        if outcome is None:
             self._bump('duplicates')
             return
+        updated = outcome == UPDATED
         with self.lock:
-            item = dict(self.state['current'] or {}, step='已保存', at=time.time(),
+            item = dict(self.state['current'] or {}, step='已保存', at=time.time(), updated=updated,
                         images=sum(1 for image in doc['images'] if image.get('local_path')),
                         image_total=len(doc['images']), comments=len(doc.get('comment_items') or []))
             self.state['saved'] += 1
+            self.state['updated'] += updated
             self.state['recent'].insert(0, item)
             del self.state['recent'][RECENT_SIZE:]
             saved = self.state['saved']
         self._set(total=self.store.count())
-        self.log(f'已保存第 {saved} 条：{item.get("title") or note_id}')
+        self.log(f'已保存第 {saved} 条{"（覆盖了以前的记录）" if updated else ""}：{item.get("title") or note_id}')
 
     def _collect(self, hit, keyword):
         s = self.settings

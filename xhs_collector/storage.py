@@ -1,18 +1,23 @@
 """Where notes go: CSV files (default), one SQLite file, or a MongoDB collection.
 
-Every store dedupes by note_id. A note is a nested dict (see collector.py); CSV flattens it
-into notes.csv plus comments.csv, SQLite keeps it as JSON, MongoDB keeps it as a document.
+Every store keeps one record per note_id. A note is a nested dict (see collector.py); CSV
+flattens it into notes.csv plus comments.csv, SQLite keeps it as JSON, MongoDB keeps it as a document.
 """
 import csv
 import datetime as dt
 import json
+import os
 import re
+import shutil
 import sqlite3
+import tempfile
 import time
 from contextlib import contextmanager
 from pathlib import Path
 
 from .paths import IS_WINDOWS
+
+ADDED, UPDATED = 'added', 'updated'   # what save() did; None means the note was already saved
 
 
 class StorageError(Exception):
@@ -27,8 +32,9 @@ class Store:
         """The subset of `ids` already saved."""
         raise NotImplementedError
 
-    def save(self, doc):
-        """Save a new note. Returns False if it was already saved."""
+    def save(self, doc, overwrite=False):
+        """ADDED for a new note. A note already saved is left alone (None), or replaced with
+        `overwrite` (UPDATED)."""
         raise NotImplementedError
 
     def count(self):
@@ -38,7 +44,7 @@ class Store:
         pass
 
     @contextmanager
-    def claim(self, note_id, owner):
+    def claim(self, note_id, owner, overwrite=False):
         """Yield whether this run should collect the note. Only MongoDB is shared between machines."""
         yield True
 
@@ -164,11 +170,8 @@ class CsvStore(Store):
                         if len(row) > index and row[index]:
                             self.ids.add(row[index])
                 return header
-        except UnicodeDecodeError:
-            raise StorageError(f'{path} 不是 UTF-8 编码（可能被 Excel 另存过）。'
-                               '请把它改名备份，或换一个数据保存位置。') from None
-        except (OSError, csv.Error) as exc:
-            raise StorageError(f'无法读取 {path}：{exc}') from None
+        except (OSError, csv.Error, UnicodeDecodeError) as exc:
+            raise self._read_error(path, exc) from None
 
     def describe(self):
         return f'CSV · {self.folder}'
@@ -179,28 +182,28 @@ class CsvStore(Store):
     def count(self):
         return len(self.ids)
 
-    def save(self, doc):
-        if doc['note_id'] in self.ids:
-            return False
-        self._append(self.notes_path, self.note_columns, [note_row(doc)])
+    def save(self, doc, overwrite=False):
+        note_id = doc['note_id']
         comments = comment_rows(doc)
+        if note_id in self.ids:
+            if not overwrite:
+                return None
+            self._replace(self.notes_path, self.note_columns, note_id, [note_row(doc)])
+            self._replace(self.comments_path, self.comment_columns, note_id, comments)
+            return UPDATED
+        self._append(self.notes_path, self.note_columns, [note_row(doc)])
         if comments:
             self._append(self.comments_path, self.comment_columns, comments)
-        self.ids.add(doc['note_id'])
-        return True
+        self.ids.add(note_id)
+        return ADDED
 
-    def _append(self, path, columns, rows):
+    @staticmethod
+    def _write(path, action):
         # Excel on Windows locks an open CSV file; give the user a moment to close it.
         attempts = 6 if IS_WINDOWS else 1
         for attempt in range(attempts):
             try:
-                new = not path.exists() or path.stat().st_size == 0
-                with path.open('a', encoding='utf-8-sig' if new else 'utf-8', newline='') as stream:
-                    writer = csv.DictWriter(stream, fieldnames=columns, restval='', extrasaction='ignore')
-                    if new:
-                        writer.writeheader()
-                    writer.writerows(rows)
-                return
+                return action()
             except PermissionError as exc:
                 if attempt + 1 == attempts:
                     hint = '（例如正在用 Excel 打开），请关闭后重新开始' if IS_WINDOWS else ''
@@ -208,6 +211,65 @@ class CsvStore(Store):
                 time.sleep(2)
             except OSError as exc:
                 raise StorageError(f'无法写入 {path}：{exc.strerror or exc}') from None
+
+    def _append(self, path, columns, rows):
+        def append():
+            new = not path.exists() or path.stat().st_size == 0
+            with path.open('a', encoding='utf-8-sig' if new else 'utf-8', newline='') as stream:
+                writer = csv.DictWriter(stream, fieldnames=columns, restval='', extrasaction='ignore')
+                if new:
+                    writer.writeheader()
+                writer.writerows(rows)
+        self._write(path, append)
+
+    @staticmethod
+    def _read_error(path, exc):
+        if isinstance(exc, UnicodeDecodeError):
+            return StorageError(f'{path} 不是 UTF-8 编码（可能被 Excel 另存过）。'
+                                '请把它改名备份，或换一个数据保存位置。')
+        return StorageError(f'无法读取 {path}：{exc}')
+
+    def _holds(self, path, note_id):
+        """Whether the file has rows of this note."""
+        try:
+            if not path.exists():
+                return False
+            with path.open(encoding='utf-8-sig', newline='') as stream:
+                reader = csv.reader(stream)
+                header = next(reader, None)
+                if not header or 'note_id' not in header:
+                    return False
+                index = header.index('note_id')
+                return any(len(row) > index and row[index] == note_id for row in reader)
+        except (OSError, csv.Error, UnicodeDecodeError) as exc:
+            raise self._read_error(path, exc) from None
+
+    def _replace(self, path, columns, note_id, rows):
+        """Drop the note's earlier rows, then add `rows` at the end. Rewrites the whole file."""
+        if not self._holds(path, note_id):
+            if rows:
+                self._append(path, columns, rows)
+            return
+        fd, temp = tempfile.mkstemp(prefix=f'.{path.stem}-', suffix='.csv', dir=self.folder)
+        try:
+            try:
+                with os.fdopen(fd, 'w', encoding='utf-8-sig', newline='') as out, \
+                        path.open(encoding='utf-8-sig', newline='') as stream:
+                    reader, writer = csv.reader(stream), csv.writer(out)
+                    header = next(reader)
+                    index = header.index('note_id')
+                    writer.writerow(header)
+                    writer.writerows(row for row in reader if len(row) <= index or row[index] != note_id)
+                    csv.DictWriter(out, fieldnames=columns, restval='', extrasaction='ignore').writerows(rows)
+                shutil.copymode(path, temp)  # mkstemp makes the file private; keep the original's mode
+            except UnicodeDecodeError as exc:
+                raise self._read_error(path, exc) from None
+            except (OSError, csv.Error) as exc:
+                raise StorageError(f'无法更新 {path}：{getattr(exc, "strerror", None) or exc}') from None
+            self._write(path, lambda: os.replace(temp, path))
+        except BaseException:
+            Path(temp).unlink(missing_ok=True)
+            raise
 
 
 # ---------------------------------------------------------------- SQLite
@@ -241,13 +303,19 @@ class SqliteStore(Store):
             raise StorageError(f'SQLite 读取失败：{exc}') from None
         return found
 
-    def save(self, doc):
+    def save(self, doc, overwrite=False):
+        note_id, document = doc['note_id'], json.dumps(doc, ensure_ascii=False)
         try:
             cursor = self.db.execute('INSERT OR IGNORE INTO posts (note_id, document) VALUES (?, ?)',
-                                     (doc['note_id'], json.dumps(doc, ensure_ascii=False)))
+                                     (note_id, document))
+            if cursor.rowcount == 1:
+                return ADDED
+            if not overwrite:
+                return None
+            self.db.execute('UPDATE posts SET document = ? WHERE note_id = ?', (document, note_id))
         except sqlite3.Error as exc:
             raise StorageError(f'SQLite 写入失败：{exc}') from None
-        return cursor.rowcount == 1
+        return UPDATED
 
     def count(self):
         try:
@@ -313,14 +381,20 @@ class MongoStore(Store):
         except self.errors.PyMongoError as exc:
             raise self._fail(exc) from None
 
-    def save(self, doc):
+    def save(self, doc, overwrite=False):
+        where = {'note_id': doc['note_id']}
         try:
-            result = self.posts.update_one({'note_id': doc['note_id']}, {'$setOnInsert': doc}, upsert=True)
+            if overwrite:
+                result = self.posts.replace_one(where, doc, upsert=True)
+            else:
+                result = self.posts.update_one(where, {'$setOnInsert': doc}, upsert=True)
         except self.errors.DuplicateKeyError:
-            return False
+            return None
         except self.errors.PyMongoError as exc:
             raise self._fail(exc) from None
-        return result.upserted_id is not None
+        if result.upserted_id is not None:
+            return ADDED
+        return UPDATED if overwrite else None
 
     def count(self):
         try:
@@ -332,7 +406,7 @@ class MongoStore(Store):
         self.client.close()
 
     @contextmanager
-    def claim(self, note_id, owner):
+    def claim(self, note_id, owner, overwrite=False):
         now = dt.datetime.now(dt.timezone.utc)
         try:
             # Matches only a missing or expired claim; a live claim makes the upsert collide.
@@ -346,7 +420,7 @@ class MongoStore(Store):
             raise self._fail(exc) from None
         try:
             try:
-                fresh = self.posts.find_one({'note_id': note_id}, {'_id': 1}) is None
+                fresh = overwrite or self.posts.find_one({'note_id': note_id}, {'_id': 1}) is None
             except self.errors.PyMongoError as exc:
                 raise self._fail(exc) from None
             yield fresh

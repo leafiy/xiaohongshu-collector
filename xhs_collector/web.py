@@ -52,6 +52,7 @@ class App:
         self.settings = config.load()
         self.collector = None       # the current or most recent run
         self.reaped = None          # run_id of the last run whose end was handled
+        self.edited_run = None      # run_id of the run during which settings were last saved
         self.jobs = {}
         self.notices = []           # scheduler messages, shown with the run log
         self.closing = False
@@ -63,6 +64,15 @@ class App:
 
     def running(self):
         return self.collector is not None and self.collector.is_alive()
+
+    def restart_needed(self):
+        """Settings saved during the current run differ from the ones it started with.
+
+        A run keeps the settings it started with, so the new ones take effect only on the next start.
+        """
+        with self.lock:
+            return (self.running() and self.edited_run == self.collector.run_id
+                    and self.collector.settings != self.settings)
 
     def ego(self, fresh=False):
         checked, status = self.ego_cache
@@ -88,7 +98,7 @@ class App:
                 'image_dir': str(config.image_folder(self.settings)),
                 'limits': {'min_interval': config.MIN_INTERVAL, 'safe_interval': config.SAFE_INTERVAL,
                            'max_comments': config.MAX_COMMENTS},
-                'ego': self.ego(), 'running': self.running(),
+                'ego': self.ego(), 'running': self.running(), 'restart_needed': self.restart_needed(),
                 'run': self.collector.snapshot() if self.collector else None,
                 'count': dict(self.count), 'jobs': sorted(jobs, key=lambda job: job['at']),
                 'notices': list(self.notices),
@@ -149,9 +159,12 @@ class App:
             storage_keys = ('storage', 'data_dir', 'mongo_uri', 'mongo_collection')
             changed = any(new[key] != self.settings[key] for key in storage_keys)
             self.settings = new
+            if self.running():
+                self.edited_run = self.collector.run_id
+            restart = self.restart_needed()
         if changed or self.count['value'] is None:
             self.refresh_count()
-        return {'settings': new}
+        return {'settings': new, 'restart_needed': restart}
 
     def start(self, data=None, origin='manual', snapshot=None):
         with self.lock:

@@ -108,6 +108,8 @@ input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px 
 
 .callout { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: -4px 0 14px; }
 .callout.warn { background: var(--warn-soft); color: var(--warn); }
+.callout.restart { display: flex; align-items: center; justify-content: space-between; gap: 8px 12px; flex-wrap: wrap; margin: 14px 0 0; }
+.callout.restart .btn { flex: none; }
 
 .segmented { display: grid; grid-template-columns: repeat(3, 1fr); background: #f1f0ec; border-radius: 9px; padding: 3px; margin-bottom: 14px; }
 .segmented label { position: relative; cursor: pointer; }
@@ -255,6 +257,10 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <span>关键词（每行一个，按顺序采集）</span>
         <textarea id="keywords" data-setting rows="3" spellcheck="false" placeholder="例如：&#10;成都美食&#10;露营装备"></textarea>
       </label>
+      <label class="check">
+        <input id="dedupe" data-setting type="checkbox">
+        <span><b>去重</b><small>跳过以前采过的笔记。关闭后会重新采集，并用最新数据覆盖原记录</small></span>
+      </label>
     </section>
 
     <section class="card">
@@ -377,6 +383,10 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
           <div id="startHint" class="starthint"></div>
         </div>
       </div>
+      <div id="restartBox" class="callout warn restart" hidden role="status">
+        <span>设置已保存，但当前任务仍按开始时的设置采集。要用新设置，请先停止当前任务，再开始下一轮采集。</span>
+        <button id="restartStop" class="btn small" type="button">停止当前任务</button>
+      </div>
       <div class="stats">
         <div><b id="statSaved">0</b><span>本次已采</span></div>
         <div><b id="statTotal">—</b><span>库中共计</span></div>
@@ -489,6 +499,7 @@ function number(id) {
 function readForm() {
   return {
     keywords: $('keywords').value,
+    dedupe: $('dedupe').checked,
     interval_seconds: number('interval'),
     max_notes: number('max_notes'),
     duration_minutes: number('duration'),
@@ -506,6 +517,7 @@ function readForm() {
 }
 function fillForm(s) {
   $('keywords').value = s.keywords.join('\n');
+  $('dedupe').checked = s.dedupe;
   $('interval').value = s.interval_seconds;
   $('max_notes').value = s.max_notes;
   $('duration').value = s.duration_minutes;
@@ -547,7 +559,12 @@ function setDirty(value) {
   ui.dirty = value;
   $('save').disabled = !value;
   $('savebar').classList.toggle('dirty', value);
-  $('dirtyNote').textContent = value ? '有未保存的修改（开始采集时会自动保存）' : '设置已保存';
+  renderDirty();
+}
+function renderDirty() {
+  const running = !!(ui.data && ui.data.running);
+  $('dirtyNote').textContent = !ui.dirty ? '设置已保存'
+    : running ? '有未保存的修改（当前任务不受影响，下一轮采集才生效）' : '有未保存的修改（开始采集时会自动保存）';
 }
 function folderValue(id) {
   const input = $(id);
@@ -586,6 +603,7 @@ function render() {
   $('version').textContent = 'v' + d.version;
   $('lanUrl').textContent = d.lan_urls.length ? ` · 局域网访问 ${d.lan_urls.join(' 或 ')}` : '';
   renderEgo(d);
+  renderDirty();
   renderRun(d);
   renderCount(d);
   renderJobs(d);
@@ -615,6 +633,7 @@ function renderRun(d) {
   button.className = 'btn large ' + (running ? 'stop' : 'primary');
   button.disabled = !running && !d.ego.installed;
   $('startHint').textContent = !running && !d.ego.installed ? '需要先安装 ego lite' : '';
+  $('restartBox').hidden = !d.restart_needed;
 
   let label = '空闲', tone = '', message = '填好关键词后点「开始采集」';
   if (run && running) {
@@ -638,6 +657,7 @@ function renderRun(d) {
   $('runDetail').textContent = run ? [
     run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
     `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
+    run.updated ? `覆盖旧记录 ${run.updated}` : '',
     run.duplicates ? `重复 ${run.duplicates}` : '',
     run.storage ? `保存到 ${run.storage}` : '',
   ].filter(Boolean).join(' · ') : '';
@@ -685,7 +705,8 @@ function renderRecent(run) {
     link.target = '_blank';
     link.rel = 'noreferrer';
     const images = run.image_dir ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
-    body.append(link, el('div', 'item-meta', [item.author, images, item.comments ? `评论 ${item.comments}` : '', clock(item.at)].filter(Boolean).join(' · ')));
+    body.append(link, el('div', 'item-meta', [item.author, images, item.comments ? `评论 ${item.comments}` : '',
+      item.updated ? '已覆盖旧记录' : '', clock(item.at)].filter(Boolean).join(' · ')));
     row.append(thumb(item), body);
     list.append(row);
   }
@@ -823,18 +844,30 @@ for (const input of document.querySelectorAll('[data-setting]')) {
   input.addEventListener('change', edited);
 }
 
+async function stopRun(message = '正在停止，当前步骤结束后退出') {
+  await api('/api/stop', {});
+  toast(message);
+  await refresh();
+}
+const RESTART_STOPPED = '正在停止当前任务。停下后点「开始采集」，按新设置开始下一轮';
+
 $('save').onclick = () => busy($('save'), async () => {
   const result = await api('/api/settings', readForm());
   fillForm(result.settings);
-  toast('设置已保存', 'ok');
   await refresh();
+  if (!result.restart_needed) { toast('设置已保存', 'ok'); return; }
+  // The running task keeps the settings it started with; say so right away.
+  if (confirm('设置已保存，但正在进行的采集任务仍按开始时的设置运行，新设置不会中途生效。\n\n'
+    + '请先停止当前任务，再开始下一轮采集。\n\n现在停止当前任务吗？')) {
+    if (ui.data && ui.data.running) await stopRun(RESTART_STOPPED);
+  } else toast('设置已保存，停止当前任务并重新开始采集后生效');
 });
+
+$('restartStop').onclick = () => busy($('restartStop'), () => stopRun(RESTART_STOPPED));
 
 $('startStop').onclick = () => busy($('startStop'), async () => {
   if (ui.data && ui.data.running) {
-    await api('/api/stop', {});
-    toast('正在停止，当前步骤结束后退出');
-    await refresh();
+    await stopRun();
     return;
   }
   const form = readForm();

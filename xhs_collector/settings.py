@@ -22,6 +22,7 @@ def defaults():
     # Order matters to load(): the MongoDB fields are checked before `storage` selects them.
     return {
         'keywords': [],
+        'dedupe': True,
         'interval_seconds': SAFE_INTERVAL,
         'max_notes': 0,
         'duration_minutes': 0,
@@ -129,6 +130,7 @@ def validate(data, base=None):
 
     return {
         'keywords': parse_keywords(merged['keywords']),
+        'dedupe': _flag(merged['dedupe'], '去重'),
         'interval_seconds': _integer(merged['interval_seconds'], MIN_INTERVAL, 3600, '采集间隔（秒）'),
         'max_notes': _integer(merged['max_notes'], 0, 1000000, '采集数量上限'),
         'duration_minutes': _integer(merged['duration_minutes'], 0, 7 * 24 * 60, '运行时长（分钟）'),
