@@ -1,0 +1,16 @@
+# 只发布程序文件。采集到的数据、图片和浏览器资料可能就放在仓库目录旁边，一律不入库。
+/*
+!/.gitignore
+!/.gitattributes
+!/README.md
+!/LICENSE
+!/requirements.txt
+!/bootstrap.py
+!/start.command
+!/start.bat
+!/xhs_collector/
+!/docs/
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db

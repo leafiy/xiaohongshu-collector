@@ -1,0 +1,903 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>小红书采集器</title>
+<style>
+:root {
+  --bg: #f3f2ee;
+  --card: #ffffff;
+  --line: #e3e1da;
+  --line-strong: #cfccc3;
+  --text: #1d1d1f;
+  --muted: #66666b;
+  --faint: #9b9ba0;
+  --ink: #1d1d1f;
+  --focus: #2b6cb0;
+  --ok: #18794e;
+  --ok-soft: #e7f4ec;
+  --warn: #8f5a00;
+  --warn-soft: #fff4dc;
+  --err: #b42318;
+  --err-soft: #fdecea;
+  --live: #1f6feb;
+  --live-soft: #e8f0fe;
+  --radius: 12px;
+  color-scheme: light;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.6 -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Segoe UI", sans-serif;
+}
+a { color: inherit; }
+h1, h2, h3, p { margin: 0; }
+button, input, textarea, select { font: inherit; color: inherit; }
+[hidden] { display: none !important; }
+
+.topbar {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
+  max-width: 1200px; margin: 0 auto; padding: 28px 24px 8px;
+}
+.topbar h1 { font-size: 22px; font-weight: 650; letter-spacing: -0.01em; }
+.topbar .subtitle { color: var(--muted); font-size: 13px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px;
+  font-size: 13px; background: #fff; border: 1px solid var(--line); color: var(--muted); white-space: nowrap;
+}
+.chip::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--faint); }
+.chip.ok { color: var(--ok); border-color: #bfe3cf; background: var(--ok-soft); }
+.chip.ok::before { background: var(--ok); }
+.chip.warn { color: var(--warn); border-color: #f0d9a8; background: var(--warn-soft); }
+.chip.warn::before { background: #d08a00; }
+.chip.err { color: var(--err); border-color: #f3c2bd; background: var(--err-soft); }
+.chip.err::before { background: var(--err); }
+
+.banner {
+  max-width: 1152px; margin: 12px auto 0; padding: 14px 18px; border-radius: var(--radius);
+  display: flex; gap: 16px; align-items: center; justify-content: space-between; flex-wrap: wrap;
+}
+.banner.err { background: var(--err-soft); border: 1px solid #f3c2bd; }
+.banner.warn { background: var(--warn-soft); border: 1px solid #f0d9a8; }
+.banner strong { display: block; font-size: 15px; }
+.banner p { color: var(--muted); font-size: 13px; margin-top: 2px; }
+.banner .buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.layout {
+  max-width: 1200px; margin: 0 auto; padding: 16px 24px 48px;
+  display: grid; grid-template-columns: minmax(0, 430px) minmax(0, 1fr); gap: 20px; align-items: start;
+}
+.column { display: grid; gap: 16px; min-width: 0; }
+.card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 18px 20px; min-width: 0; }
+.card > h2, .card > summary { font-size: 15px; font-weight: 650; margin-bottom: 12px; }
+.card > summary { cursor: pointer; list-style: none; display: flex; justify-content: space-between; align-items: center; margin-bottom: 0; }
+.card > summary::-webkit-details-marker { display: none; }
+.card > summary::after { content: "展开"; font-size: 12px; font-weight: 400; color: var(--muted); }
+details[open].card > summary { margin-bottom: 12px; }
+details[open].card > summary::after { content: "收起"; }
+
+.field { display: grid; gap: 6px; margin-bottom: 14px; }
+.field:last-child { margin-bottom: 0; }
+.field > span, .label { font-size: 13px; color: var(--muted); }
+.hint { font-size: 12px; color: var(--faint); }
+input[type=text], input[type=number], input[type=datetime-local], textarea {
+  width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff;
+  padding: 7px 10px; outline: none; transition: border-color .15s, box-shadow .15s;
+}
+input[type=number] { width: 96px; text-align: right; }
+textarea { resize: vertical; min-height: 84px; line-height: 1.5; }
+input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px rgba(43, 108, 176, .15); }
+.inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; margin-bottom: 14px; }
+.grid2 > .field { margin-bottom: 0; }
+.path { display: flex; gap: 6px; }
+.path input { flex: 1; min-width: 0; font-size: 13px; }
+
+.check { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
+.check input { margin: 4px 0 0; width: 16px; height: 16px; accent-color: var(--ink); flex: none; }
+.check b { font-weight: 550; display: block; }
+.check small { color: var(--muted); font-size: 12px; display: block; }
+.sub { margin: 0 0 8px 26px; padding: 10px 12px; background: #f8f7f4; border-radius: 8px; }
+.divider { height: 1px; background: var(--line); margin: 6px 0; }
+
+.callout { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: -4px 0 14px; }
+.callout.warn { background: var(--warn-soft); color: var(--warn); }
+
+.segmented { display: grid; grid-template-columns: repeat(3, 1fr); background: #f1f0ec; border-radius: 9px; padding: 3px; margin-bottom: 14px; }
+.segmented label { position: relative; cursor: pointer; }
+.segmented input { position: absolute; opacity: 0; pointer-events: none; }
+.segmented span { display: block; text-align: center; padding: 6px 4px; border-radius: 7px; color: var(--muted); font-size: 13px; }
+.segmented input:checked + span { background: #fff; color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,.08); }
+.segmented input:focus-visible + span { outline: 2px solid var(--focus); }
+
+.btn {
+  border: 1px solid var(--line-strong); background: #fff; border-radius: 8px; padding: 7px 14px;
+  cursor: pointer; white-space: nowrap; transition: background .15s, border-color .15s, opacity .15s;
+}
+.btn:hover:not(:disabled) { background: #f6f5f1; }
+.btn:disabled { opacity: .45; cursor: not-allowed; }
+.btn.primary { background: var(--ink); border-color: var(--ink); color: #fff; font-weight: 600; }
+.btn.primary:hover:not(:disabled) { background: #3a3a3c; }
+.btn.stop { background: #fff; border-color: #e5a29b; color: var(--err); font-weight: 600; }
+.btn.stop:hover:not(:disabled) { background: var(--err-soft); }
+.btn.small { padding: 3px 10px; font-size: 13px; }
+.btn.large { padding: 10px 22px; font-size: 15px; }
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.savebar { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 16px; position: sticky; bottom: 12px; z-index: 2; box-shadow: 0 6px 24px rgba(0,0,0,.06); }
+.savebar span { font-size: 13px; color: var(--muted); }
+.savebar.dirty span { color: var(--warn); }
+
+.note { font-size: 13px; color: var(--muted); margin-top: 10px; overflow-wrap: anywhere; }
+.note.bad { color: var(--err); }
+
+.runhead { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px 16px; flex-wrap: wrap; }
+.runhead .title { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; min-width: 0; }
+.badge { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; padding: 3px 10px; border-radius: 999px; background: #efeeea; color: var(--muted); }
+.badge::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.badge.live { background: var(--live-soft); color: var(--live); }
+.badge.live::before { animation: pulse 1.6s ease-in-out infinite; }
+.badge.wait { background: var(--warn-soft); color: var(--warn); }
+.badge.err { background: var(--err-soft); color: var(--err); }
+.badge.done { background: var(--ok-soft); color: var(--ok); }
+@keyframes pulse { 50% { opacity: .3; } }
+@media (prefers-reduced-motion: reduce) { .badge.live::before { animation: none; } }
+#runMessage { color: var(--muted); font-size: 13px; overflow-wrap: anywhere; }
+.starthint { font-size: 12px; color: var(--err); text-align: right; margin-top: 4px; }
+
+.stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1px; background: var(--line); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; margin: 16px 0 12px; }
+.stats div { background: #fff; padding: 10px 12px; min-width: 0; }
+.stats b { display: block; font-size: 22px; font-weight: 650; font-variant-numeric: tabular-nums; letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stats span { font-size: 12px; color: var(--muted); }
+
+.progress { margin-bottom: 12px; }
+.bar { height: 6px; background: #ecebe6; border-radius: 99px; overflow: hidden; }
+.bar i { display: block; height: 100%; width: 0; background: var(--ink); border-radius: 99px; transition: width .6s ease; }
+.progress small { font-size: 12px; color: var(--muted); }
+
+.now { display: grid; grid-template-columns: 96px minmax(0, 1fr); gap: 14px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; background: #fbfaf8; }
+.now .label { margin-bottom: 2px; }
+.now-title { font-size: 15px; font-weight: 600; text-decoration: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.now-title:hover { text-decoration: underline; }
+.now-meta { font-size: 13px; color: var(--muted); }
+.now-step { margin-top: 6px; font-size: 13px; color: var(--live); font-weight: 550; }
+.now-idle { padding: 18px 12px; border: 1px dashed var(--line-strong); border-radius: 10px; color: var(--muted); text-align: center; font-size: 13px; }
+.run-detail { font-size: 12px; color: var(--muted); margin-top: 10px; overflow-wrap: anywhere; }
+
+.thumb { width: 96px; aspect-ratio: 3 / 4; border-radius: 8px; overflow: hidden; background: #ecebe6; flex: none; display: grid; place-items: center; }
+.thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.thumb.empty::after { content: "无封面"; font-size: 11px; color: var(--faint); }
+.recent { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 10px; }
+.recent .item { display: flex; gap: 10px; padding: 8px; border: 1px solid var(--line); border-radius: 10px; min-width: 0; }
+.recent .thumb { width: 54px; }
+.item-body { min-width: 0; display: grid; align-content: start; gap: 2px; }
+.item-title { font-weight: 550; text-decoration: none; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; font-size: 13px; }
+.item-title:hover { text-decoration: underline; }
+.item-meta { font-size: 12px; color: var(--muted); }
+.empty-row { color: var(--faint); font-size: 13px; list-style: none; padding: 6px 0; }
+
+.loginline { font-size: 13px; color: var(--muted); margin-bottom: 12px; overflow-wrap: anywhere; }
+.buttons { display: flex; gap: 8px; flex-wrap: wrap; }
+
+.jobs { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 6px; }
+.job { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 13px; padding: 6px 10px; background: #f8f7f4; border-radius: 8px; }
+.job span { overflow-wrap: anywhere; }
+
+.log { list-style: none; margin: 0; padding: 0; max-height: 280px; overflow: auto; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, "Microsoft YaHei", monospace; }
+.log li { display: grid; grid-template-columns: 64px minmax(0, 1fr); gap: 8px; padding: 3px 0; border-bottom: 1px solid #f1f0ec; }
+.log time { color: var(--faint); }
+.log span { overflow-wrap: anywhere; }
+.log .lv-warn span { color: var(--warn); }
+.log .lv-error span { color: var(--err); font-weight: 600; }
+
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translate(-50%, 20px); opacity: 0; pointer-events: none;
+  background: var(--ink); color: #fff; padding: 10px 16px; border-radius: 10px; font-size: 14px; max-width: min(560px, 92vw);
+  transition: opacity .2s, transform .2s; z-index: 10; box-shadow: 0 8px 30px rgba(0,0,0,.2); overflow-wrap: anywhere;
+}
+.toast.show { opacity: 1; transform: translate(-50%, 0); }
+.toast.error { background: var(--err); }
+.toast.ok { background: var(--ok); }
+
+footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--faint); font-size: 12px; }
+
+@media (max-width: 980px) {
+  .layout { grid-template-columns: minmax(0, 1fr); }
+  .status-column { order: -1; }
+}
+@media (max-width: 560px) {
+  .topbar, .layout { padding-left: 14px; padding-right: 14px; }
+  .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .grid2 { grid-template-columns: 1fr; }
+  .now { grid-template-columns: 72px minmax(0, 1fr); }
+  .now .thumb { width: 72px; }
+}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1>小红书采集器</h1>
+    <p class="subtitle">本机采集控制台 <span id="version"></span></p>
+  </div>
+  <div class="chips">
+    <span id="egoChip" class="chip">正在检测 ego lite</span>
+    <span id="loginChip" class="chip">登录状态未检查</span>
+  </div>
+</header>
+
+<section id="offline" class="banner err" hidden role="alert">
+  <div><strong>与控制台失去连接</strong><p>请确认运行本程序的终端窗口仍然打开。恢复后页面会自动重连。</p></div>
+</section>
+
+<section id="egoBanner" class="banner err" hidden>
+  <div>
+    <strong>未检测到 ego lite，暂时无法开始采集</strong>
+    <p>本工具通过 ego lite 浏览器打开小红书页面。请先下载安装，<span id="egoHint"></span></p>
+  </div>
+  <div class="buttons">
+    <a id="egoDownload" class="btn primary" href="https://lite.ego.app/download" target="_blank" rel="noreferrer">下载 ego lite</a>
+    <button id="egoRecheck" class="btn" type="button">重新检测</button>
+  </div>
+</section>
+
+<main class="layout">
+  <div class="column settings-column">
+    <section class="card">
+      <h2>采集什么</h2>
+      <label class="field">
+        <span>关键词（每行一个，按顺序采集）</span>
+        <textarea id="keywords" data-setting rows="3" spellcheck="false" placeholder="例如：&#10;成都美食&#10;露营装备"></textarea>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>速度与停止条件</h2>
+      <div class="field">
+        <span>采集间隔</span>
+        <div class="inline">
+          <input id="interval" data-setting type="number" min="10" max="3600" step="5" inputmode="numeric">
+          <span>秒采集 1 条</span>
+          <span id="intervalRate" class="hint"></span>
+        </div>
+      </div>
+      <p id="intervalWarn" class="callout warn" hidden>间隔低于 1 分钟，可能触发小红书风控（滑块验证、搜索受限，严重时账号被限制）。建议保持默认的 60 秒。</p>
+      <div class="grid2">
+        <label class="field">
+          <span>最多采集</span>
+          <div class="inline"><input id="max_notes" data-setting type="number" min="0" step="1" inputmode="numeric"><span>条</span></div>
+          <span class="hint">0 表示不限</span>
+        </label>
+        <label class="field">
+          <span>最长运行</span>
+          <div class="inline"><input id="duration" data-setting type="number" min="0" step="10" inputmode="numeric"><span>分钟</span></div>
+          <span class="hint">0 表示不限</span>
+        </label>
+      </div>
+      <label class="check">
+        <input id="repeat" data-setting type="checkbox">
+        <span><b>持续模式</b><small>全部关键词采完后，每 10 分钟重新搜索一次新笔记</small></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>采集内容</h2>
+      <label class="check">
+        <input id="download_images" data-setting type="checkbox">
+        <span><b>下载图片</b><small>笔记图片（视频笔记为封面）保存到本地</small></span>
+      </label>
+      <div id="imageBox" class="sub">
+        <div class="field">
+          <span>图片保存位置</span>
+          <div class="path">
+            <input id="image_dir" data-setting type="text" spellcheck="false" autocomplete="off">
+            <button class="btn small" type="button" data-pick="image_dir">选择</button>
+            <button class="btn small" type="button" data-open="image_dir">打开</button>
+          </div>
+          <span class="hint">留空则放在数据保存位置下的 images 文件夹，每条笔记一个子文件夹</span>
+        </div>
+      </div>
+      <label class="check">
+        <input id="comments" data-setting type="checkbox">
+        <span><b>采集评论</b><small>会滚动评论区，每条笔记多花一些时间</small></span>
+      </label>
+      <div id="commentBox" class="sub">
+        <div class="inline">每条笔记最多 <input id="comment_limit" data-setting type="number" min="1" max="200" step="10" inputmode="numeric"> 条（上限 200）</div>
+      </div>
+      <label class="check">
+        <input id="author_profile" data-setting type="checkbox">
+        <span><b>采集作者主页信息</b><small>粉丝数、IP 属地、简介；每位新作者会多打开一次主页</small></span>
+      </label>
+    </section>
+
+    <section class="card">
+      <h2>数据存储</h2>
+      <div class="segmented" role="radiogroup" aria-label="存储方式">
+        <label><input type="radio" name="storage" value="csv" data-setting><span>CSV 文件</span></label>
+        <label><input type="radio" name="storage" value="sqlite" data-setting><span>SQLite</span></label>
+        <label><input type="radio" name="storage" value="mongo" data-setting><span>MongoDB</span></label>
+      </div>
+      <div class="field">
+        <span>数据保存位置</span>
+        <div class="path">
+          <input id="data_dir" data-setting type="text" spellcheck="false" autocomplete="off">
+          <button class="btn small" type="button" data-pick="data_dir">选择</button>
+          <button class="btn small" type="button" data-open="data_dir">打开</button>
+        </div>
+        <span id="fileHint" class="hint"></span>
+      </div>
+      <div id="mongoBox">
+        <label class="field">
+          <span>MongoDB 连接地址</span>
+          <input id="mongo_uri" data-setting type="text" spellcheck="false" autocomplete="off" placeholder="mongodb://127.0.0.1:27017/xhs">
+          <span class="hint">地址里的库名（如 /xhs）即使用的数据库，未写时用 xhs</span>
+        </label>
+        <div class="field">
+          <span>集合名</span>
+          <div class="path">
+            <input id="mongo_collection" data-setting type="text" spellcheck="false" autocomplete="off" placeholder="xhs_notes">
+            <button id="mongoTest" class="btn small" type="button">测试连接</button>
+          </div>
+          <span class="hint">集合不存在时自动创建，并按笔记 ID 建唯一索引</span>
+        </div>
+      </div>
+      <p id="countLine" class="note"></p>
+    </section>
+
+    <div class="card savebar" id="savebar">
+      <span id="dirtyNote">设置已保存</span>
+      <button id="save" class="btn" type="button" disabled>保存设置</button>
+    </div>
+
+    <details class="card">
+      <summary>定时启动</summary>
+      <div class="inline">
+        <input id="when" type="datetime-local" style="width:auto">
+        <button id="addJob" class="btn" type="button">按当前设置添加</button>
+      </div>
+      <p class="hint" style="margin-top:6px">到点时如果已有任务在运行，这次启动会跳过。请保持本程序运行、电脑不要休眠。</p>
+      <ul id="jobs" class="jobs"></ul>
+    </details>
+  </div>
+
+  <div class="column status-column">
+    <section class="card">
+      <div class="runhead">
+        <div style="min-width:0">
+          <div class="title"><span id="phase" class="badge">空闲</span><span id="runMessage"></span></div>
+        </div>
+        <div>
+          <button id="startStop" class="btn primary large" type="button">开始采集</button>
+          <div id="startHint" class="starthint"></div>
+        </div>
+      </div>
+      <div class="stats">
+        <div><b id="statSaved">0</b><span>本次已采</span></div>
+        <div><b id="statTotal">—</b><span>库中共计</span></div>
+        <div><b id="statElapsed">—</b><span>已运行</span></div>
+        <div><b id="statNext">—</b><span>下一条</span></div>
+      </div>
+      <div id="progress" class="progress" hidden>
+        <div class="bar"><i id="barFill"></i></div>
+        <small id="barText"></small>
+      </div>
+      <div id="nowCard" class="now" hidden>
+        <div id="nowThumb" class="thumb empty"></div>
+        <div style="min-width:0">
+          <div class="label">正在采集</div>
+          <a id="nowTitle" class="now-title" target="_blank" rel="noreferrer"></a>
+          <div id="nowMeta" class="now-meta"></div>
+          <div id="nowStep" class="now-step"></div>
+        </div>
+      </div>
+      <div id="nowIdle" class="now-idle">开始采集后，这里会显示正在采集的笔记</div>
+      <p id="runDetail" class="run-detail"></p>
+    </section>
+
+    <section class="card">
+      <h2>最近采集</h2>
+      <ul id="recent" class="recent"></ul>
+    </section>
+
+    <section class="card">
+      <h2>小红书登录</h2>
+      <p id="loginText" class="loginline">采集前请在 ego lite 中登录小红书。登录在运行本程序的电脑上完成。</p>
+      <div class="buttons">
+        <button id="loginOpen" class="btn" type="button">打开 ego 登录页</button>
+        <button id="loginProbe" class="btn" type="button">检查登录状态</button>
+      </div>
+    </section>
+
+    <details class="card" open>
+      <summary>运行日志</summary>
+      <ol id="log" class="log"></ol>
+    </details>
+  </div>
+</main>
+
+<footer>仅供个人学习与研究使用。请遵守小红书用户协议与相关法律法规，控制采集频率，不要采集或传播他人隐私。</footer>
+<div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+<script>
+'use strict';
+const $ = (id) => document.getElementById(id);
+const el = (tag, className, text) => {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text !== undefined && text !== null) node.textContent = text;
+  return node;
+};
+const ui = {
+  data: null, offset: 0, dirty: false, loaded: false, login: null, probed: false,
+  nowKey: null, recentKey: null, logKey: null, jobsKey: null, timer: null,
+};
+const remote = !['127.0.0.1', 'localhost'].includes(location.hostname);
+const PHASES = { starting: '准备中', searching: '搜索中', collecting: '采集中', waiting: '等待中' };
+
+async function api(path, body) {
+  const init = body === undefined
+    ? { cache: 'no-store' }
+    : { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) };
+  const response = await fetch(path, init);
+  let data = {};
+  try { data = await response.json(); } catch (_) { /* empty body */ }
+  if (!response.ok) throw new Error(data.error || `请求失败（${response.status}）`);
+  return data;
+}
+
+function toast(text, kind = '') {
+  const node = $('toast');
+  node.textContent = text;
+  node.className = 'toast show ' + kind;
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => { node.className = 'toast'; }, kind === 'error' ? 8000 : 3500);
+}
+
+async function busy(button, task) {
+  if (button) button.disabled = true;
+  try { return await task(); }
+  catch (error) { toast(error.message, 'error'); }
+  finally { if (button) button.disabled = false; render(); }
+}
+
+const pad = (n) => String(n).padStart(2, '0');
+const clock = (t) => { const d = new Date(t * 1000); return `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`; };
+const dateTime = (t) => { const d = new Date(t * 1000); return `${d.getMonth() + 1}月${d.getDate()}日 ${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+function duration(seconds) {
+  const s = Math.max(0, Math.floor(seconds));
+  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60);
+  return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
+}
+const serverNow = () => Date.now() / 1000 + ui.offset;
+
+// ------------------------------------------------------------ settings form
+
+function storageValue() {
+  const checked = document.querySelector('input[name="storage"]:checked');
+  return checked ? checked.value : 'csv';
+}
+function number(id) {
+  const value = $(id).valueAsNumber;
+  return Number.isFinite(value) ? value : null;
+}
+function readForm() {
+  return {
+    keywords: $('keywords').value,
+    interval_seconds: number('interval'),
+    max_notes: number('max_notes'),
+    duration_minutes: number('duration'),
+    repeat: $('repeat').checked,
+    download_images: $('download_images').checked,
+    image_dir: $('image_dir').value.trim(),
+    comments: $('comments').checked,
+    comment_limit: number('comment_limit'),
+    author_profile: $('author_profile').checked,
+    storage: storageValue(),
+    data_dir: $('data_dir').value.trim(),
+    mongo_uri: $('mongo_uri').value.trim(),
+    mongo_collection: $('mongo_collection').value.trim(),
+  };
+}
+function fillForm(s) {
+  $('keywords').value = s.keywords.join('\n');
+  $('interval').value = s.interval_seconds;
+  $('max_notes').value = s.max_notes;
+  $('duration').value = s.duration_minutes;
+  $('repeat').checked = s.repeat;
+  $('download_images').checked = s.download_images;
+  $('image_dir').value = s.image_dir;
+  $('comments').checked = s.comments;
+  $('comment_limit').value = s.comment_limit;
+  $('author_profile').checked = s.author_profile;
+  const radio = document.querySelector(`input[name="storage"][value="${s.storage}"]`);
+  if (radio) radio.checked = true;
+  $('data_dir').value = s.data_dir;
+  $('mongo_uri').value = s.mongo_uri;
+  $('mongo_collection').value = s.mongo_collection;
+  setDirty(false);
+  syncForm();
+}
+function joinPath(base, name) {
+  if (!base) return '';
+  const sep = ui.data && ui.data.platform === 'windows' ? '\\' : '/';
+  return base.replace(/[\\/]+$/, '') + sep + name;
+}
+function syncForm() {
+  const storage = storageValue();
+  $('mongoBox').hidden = storage !== 'mongo';
+  $('fileHint').textContent = storage === 'csv'
+    ? '生成 notes.csv（笔记）和 comments.csv（评论），可直接用 Excel 或 WPS 打开'
+    : storage === 'sqlite' ? '生成 notes.sqlite3，每条笔记以完整 JSON 保存' : 'MongoDB 模式下这里只用于存放图片（未单独设置图片位置时）';
+  $('imageBox').hidden = !$('download_images').checked;
+  $('commentBox').hidden = !$('comments').checked;
+  $('image_dir').placeholder = '默认：' + joinPath($('data_dir').value.trim(), 'images');
+  const interval = $('interval').valueAsNumber;
+  const safe = ui.data ? ui.data.limits.safe_interval : 60;
+  $('intervalWarn').hidden = !(Number.isFinite(interval) && interval < safe);
+  $('intervalRate').textContent = Number.isFinite(interval) && interval > 0
+    ? `（约每小时 ${Math.round(3600 / interval)} 条）` : '';
+}
+function setDirty(value) {
+  ui.dirty = value;
+  $('save').disabled = !value;
+  $('savebar').classList.toggle('dirty', value);
+  $('dirtyNote').textContent = value ? '有未保存的修改（开始采集时会自动保存）' : '设置已保存';
+}
+function folderValue(id) {
+  const input = $(id);
+  return input.value.trim() || input.placeholder.replace(/^默认：/, '');
+}
+
+// ------------------------------------------------------------ rendering
+
+function setChip(node, tone, text) { node.className = 'chip ' + tone; node.textContent = text; }
+
+function thumb(item, id) {
+  const box = el('div', 'thumb');
+  if (id) box.id = id;
+  const sources = [];
+  if (item && item.cover_file) sources.push('/api/thumb/' + item.note_id);
+  if (item && item.cover_url) sources.push(item.cover_url);
+  if (!sources.length) { box.classList.add('empty'); return box; }
+  const img = new Image();
+  img.alt = '';
+  img.decoding = 'async';
+  img.referrerPolicy = 'no-referrer';
+  let index = 0;
+  img.onerror = () => {
+    index += 1;
+    if (index < sources.length) img.src = sources[index];
+    else { img.remove(); box.classList.add('empty'); }
+  };
+  img.src = sources[0];
+  box.append(img);
+  return box;
+}
+
+function render() {
+  const d = ui.data;
+  if (!d) return;
+  $('version').textContent = 'v' + d.version;
+  renderEgo(d);
+  renderRun(d);
+  renderCount(d);
+  renderJobs(d);
+  renderLog(d);
+}
+
+function renderEgo(d) {
+  const installed = d.ego.installed;
+  setChip($('egoChip'), installed ? 'ok' : 'err', installed ? 'ego lite 已安装' : '未安装 ego lite');
+  $('egoChip').title = installed ? d.ego.path : '';
+  $('egoBanner').hidden = installed;
+  $('egoDownload').href = d.ego.download_url;
+  $('egoHint').textContent = d.platform === 'windows'
+    ? '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。仍检测不到时，关闭本程序窗口后重新运行 start.bat。'
+    : '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。';
+  if (ui.login) setChip($('loginChip'), ui.login.code === 'ok' ? 'ok' : 'warn', ui.login.code === 'ok' ? '小红书已登录' : '小红书未登录');
+  else setChip($('loginChip'), '', '登录状态未检查');
+  $('loginOpen').disabled = !installed;
+  $('loginProbe').disabled = !installed || d.running;
+}
+
+function renderRun(d) {
+  const run = d.run;
+  const running = d.running;
+  const button = $('startStop');
+  button.textContent = running ? '停止采集' : '开始采集';
+  button.className = 'btn large ' + (running ? 'stop' : 'primary');
+  button.disabled = !running && !d.ego.installed;
+  $('startHint').textContent = !running && !d.ego.installed ? '需要先安装 ego lite' : '';
+
+  let label = '空闲', tone = '', message = '填好关键词后点「开始采集」';
+  if (run && running) {
+    label = PHASES[run.phase] || '运行中';
+    tone = run.phase === 'waiting' ? 'wait' : 'live';
+    message = run.message || '';
+  } else if (run) {
+    const failed = run.result_level === 'error';
+    label = failed ? '已停止' : '已结束';
+    tone = failed ? 'err' : 'done';
+    message = run.result || '';
+  }
+  $('phase').className = 'badge ' + tone;
+  $('phase').textContent = label;
+  $('runMessage').textContent = message;
+
+  $('statSaved').textContent = run ? (run.target ? `${run.saved} / ${run.target}` : String(run.saved)) : '0';
+  const total = running && run && run.total !== null ? run.total : d.count.value;
+  $('statTotal').textContent = total === null || total === undefined ? (d.count.busy ? '…' : '—') : String(total);
+
+  $('runDetail').textContent = run ? [
+    run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
+    `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
+    run.duplicates ? `重复 ${run.duplicates}` : '',
+    run.storage ? `保存到 ${run.storage}` : '',
+  ].filter(Boolean).join(' · ') : '';
+
+  renderNow(d);
+  renderRecent(run);
+  tick();
+}
+
+function renderNow(d) {
+  const run = d.run;
+  const current = d.running && run ? run.current : null;
+  $('nowCard').hidden = !current;
+  $('nowIdle').hidden = !!current;
+  if (!current) {
+    ui.nowKey = null;
+    if (!d.running) $('nowIdle').textContent = run ? '本次采集已结束，结果见下方「最近采集」和运行日志' : '开始采集后，这里会显示正在采集的笔记';
+    else if (run.phase !== 'waiting') $('nowIdle').textContent = run.message || '准备中…';
+    return;
+  }
+  const key = `${current.note_id}|${current.cover_file ? 1 : 0}|${current.cover_url || ''}`;
+  if (key !== ui.nowKey) {
+    ui.nowKey = key;
+    $('nowThumb').replaceWith(thumb(current, 'nowThumb'));
+  }
+  $('nowTitle').textContent = current.title || '正在读取笔记…';
+  $('nowTitle').href = current.url;
+  $('nowMeta').textContent = [current.author, current.type === 'video' ? '视频' : current.type ? '图文' : ''].filter(Boolean).join(' · ');
+  $('nowStep').textContent = current.step || '';
+}
+
+function renderRecent(run) {
+  const items = run ? run.recent : [];
+  const key = items.map((item) => item.note_id + (item.cover_file ? '+' : '')).join(',');
+  if (key === ui.recentKey) return;
+  ui.recentKey = key;
+  const list = $('recent');
+  list.replaceChildren();
+  if (!items.length) { list.append(el('li', 'empty-row', '还没有采集到笔记')); return; }
+  for (const item of items) {
+    const row = el('li', 'item');
+    const body = el('div', 'item-body');
+    const link = el('a', 'item-title', item.title || item.note_id);
+    link.href = item.url;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    const images = run.image_dir ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
+    body.append(link, el('div', 'item-meta', [item.author, images, item.comments ? `评论 ${item.comments}` : '', clock(item.at)].filter(Boolean).join(' · ')));
+    row.append(thumb(item), body);
+    list.append(row);
+  }
+}
+
+function renderCount(d) {
+  const run = d.run;
+  // While collecting, the run's own figure is current; the stored count dates from before it.
+  const count = d.running && run && run.total !== null
+    ? { value: run.total, storage: run.storage, busy: false, error: null } : d.count;
+  const line = $('countLine');
+  line.className = 'note' + (count.error ? ' bad' : '');
+  line.textContent = count.busy ? '正在读取已保存的数量…'
+    : count.error ? '无法读取：' + count.error
+    : count.value !== null ? `已保存 ${count.value} 条笔记 · ${count.storage}` : '';
+}
+
+function renderJobs(d) {
+  const key = JSON.stringify(d.jobs);
+  if (key === ui.jobsKey) return;
+  ui.jobsKey = key;
+  const list = $('jobs');
+  list.replaceChildren();
+  if (!d.jobs.length) { list.append(el('li', 'empty-row', '没有待执行的定时任务')); return; }
+  for (const job of d.jobs) {
+    const limits = [job.max_notes ? `最多 ${job.max_notes} 条` : '', job.duration_minutes ? `运行 ${job.duration_minutes} 分钟` : '']
+      .filter(Boolean).join('，');
+    const row = el('li', 'job');
+    row.append(el('span', null, `${dateTime(job.at)} · ${job.keywords.join('、')}${limits ? ' · ' + limits : ''}`));
+    const cancel = el('button', 'btn small', '取消');
+    cancel.type = 'button';
+    cancel.onclick = () => busy(cancel, async () => { await api('/api/schedule/cancel', { id: job.id }); await refresh(); });
+    row.append(cancel);
+    list.append(row);
+  }
+}
+
+function renderLog(d) {
+  const entries = [...(d.run ? d.run.log : []), ...d.notices].sort((a, b) => a.t - b.t);
+  const last = entries.length ? entries[entries.length - 1] : null;
+  const key = `${entries.length}:${last ? last.t + last.text : ''}`;
+  if (key === ui.logKey) return;
+  ui.logKey = key;
+  const list = $('log');
+  list.replaceChildren();
+  if (!entries.length) { list.append(el('li', 'empty-row', '暂无日志')); return; }
+  for (const entry of entries.slice(-100).reverse()) {
+    const row = el('li', 'lv-' + entry.level);
+    row.append(el('time', null, clock(entry.t)), el('span', null, entry.text));
+    list.append(row);
+  }
+}
+
+// Runs every second so countdowns move between polls.
+function tick() {
+  const d = ui.data;
+  if (!d) return;
+  const run = d.run;
+  if (!run) {
+    $('statElapsed').textContent = '—';
+    $('statNext').textContent = '—';
+    $('progress').hidden = true;
+    return;
+  }
+  const end = run.ended_at || serverNow();
+  $('statElapsed').textContent = duration(end - run.started_at);
+  const next = d.running && run.next_at ? Math.max(0, Math.round(run.next_at - serverNow())) : null;
+  $('statNext').textContent = next !== null ? `${next} 秒` : d.running && run.phase === 'collecting' ? '进行中' : '—';
+  if (d.running && run.phase === 'waiting' && next !== null) {
+    $('nowIdle').textContent = run.message && run.message.startsWith('按采集间隔')
+      ? `等待采集间隔，${next} 秒后采集下一条` : `${run.message}（${next} 秒）`;
+  }
+  let ratio = null, text = '';
+  if (run.target) {
+    ratio = run.saved / run.target;
+    text = `已采 ${run.saved} / ${run.target} 条`;
+  } else if (run.deadline) {
+    ratio = (end - run.started_at) / (run.deadline - run.started_at);
+    text = `剩余时间 ${duration(Math.max(0, run.deadline - end))}`;
+  }
+  $('progress').hidden = ratio === null;
+  if (ratio !== null) {
+    $('barFill').style.width = `${Math.min(100, Math.max(0, ratio * 100)).toFixed(1)}%`;
+    $('barText').textContent = text;
+  }
+}
+
+// ------------------------------------------------------------ polling
+
+async function refresh() {
+  try {
+    const data = await api('/api/state');
+    ui.offset = data.now - Date.now() / 1000;
+    ui.data = data;
+    $('offline').hidden = true;
+    if (!ui.loaded) {
+      ui.loaded = true;
+      fillForm(data.settings);
+    }
+    render();
+    if (!ui.probed && data.ego.installed && !data.running) {
+      ui.probed = true;
+      probeLogin(true);
+    }
+  } catch (error) {
+    $('offline').hidden = false;
+  }
+}
+function loop() {
+  clearTimeout(ui.timer);
+  refresh().finally(() => {
+    ui.timer = setTimeout(loop, ui.data && ui.data.running ? 1500 : 4000);
+  });
+}
+
+async function probeLogin(silent) {
+  $('loginText').textContent = '正在检查（会在 ego lite 中打开小红书首页）…';
+  try {
+    const result = await api('/api/ego/login', {});
+    ui.login = { code: result.login, text: result.message };
+    $('loginText').textContent = result.message;
+  } catch (error) {
+    ui.login = null;
+    $('loginText').textContent = error.message;
+    if (!silent) toast(error.message, 'error');
+  }
+  render();
+}
+
+// ------------------------------------------------------------ actions
+
+for (const input of document.querySelectorAll('[data-setting]')) {
+  const edited = () => { setDirty(true); syncForm(); };
+  input.addEventListener('input', edited);
+  input.addEventListener('change', edited);
+}
+
+$('save').onclick = () => busy($('save'), async () => {
+  const result = await api('/api/settings', readForm());
+  fillForm(result.settings);
+  toast('设置已保存', 'ok');
+  await refresh();
+});
+
+$('startStop').onclick = () => busy($('startStop'), async () => {
+  if (ui.data && ui.data.running) {
+    await api('/api/stop', {});
+    toast('正在停止，当前步骤结束后退出');
+    await refresh();
+    return;
+  }
+  const form = readForm();
+  const safe = ui.data ? ui.data.limits.safe_interval : 60;
+  if (form.interval_seconds !== null && form.interval_seconds < safe && !confirm(
+    `采集间隔是 ${form.interval_seconds} 秒，低于 1 分钟。\n\n采集过快可能触发小红书风控：出现滑块验证、搜索受限，严重时账号会被限制。\n\n确定用这个速度开始吗？`)) return;
+  await api('/api/start', form);
+  await refresh();
+  if (ui.data) fillForm(ui.data.settings);
+  toast('已开始采集', 'ok');
+});
+
+$('egoRecheck').onclick = () => busy($('egoRecheck'), async () => {
+  const result = await api('/api/ego/check', {});
+  const status = result.ego;
+  if (!status.installed) toast('仍未检测到 ego lite', 'error');
+  else toast(status.ready ? 'ego lite 已就绪' : status.message, status.ready ? 'ok' : 'error');
+  await refresh();
+});
+
+$('loginOpen').onclick = () => busy($('loginOpen'), async () => {
+  const result = await api('/api/ego/open', {});
+  $('loginText').textContent = result.message;
+});
+$('loginProbe').onclick = () => busy($('loginProbe'), () => probeLogin(false));
+
+$('mongoTest').onclick = () => busy($('mongoTest'), async () => {
+  const result = await api('/api/storage/test', { ...readForm(), storage: 'mongo' });
+  toast(`连接成功：${result.storage}，已有 ${result.count} 条（集合不存在时已自动创建）`, 'ok');
+});
+
+for (const button of document.querySelectorAll('[data-pick]')) {
+  button.hidden = remote;
+  button.onclick = () => busy(button, async () => {
+    const result = await api('/api/folder/pick', { path: folderValue(button.dataset.pick) });
+    if (result.path) {
+      $(button.dataset.pick).value = result.path;
+      setDirty(true);
+      syncForm();
+    }
+  });
+}
+for (const button of document.querySelectorAll('[data-open]')) {
+  button.hidden = remote;
+  button.onclick = () => busy(button, () => api('/api/folder/open', { path: folderValue(button.dataset.open) }));
+}
+
+$('addJob').onclick = () => busy($('addJob'), async () => {
+  const at = new Date($('when').value).getTime() / 1000;
+  if (!Number.isFinite(at)) throw new Error('请先选择启动时间');
+  await api('/api/schedule/add', { at: Math.floor(at), settings: readForm() });
+  toast('已添加定时任务', 'ok');
+  await refresh();
+});
+
+(function initWhen() {
+  const d = new Date(Date.now() + 3600 * 1000);
+  d.setMinutes(0, 0, 0);
+  $('when').value = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
+})();
+
+window.addEventListener('beforeunload', (event) => { if (ui.dirty) event.preventDefault(); });
+setInterval(tick, 1000);
+loop();
+</script>
+</body>
+</html>

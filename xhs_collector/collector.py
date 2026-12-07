@@ -1,0 +1,406 @@
+"""One collection run in a background thread, with live progress for the console.
+
+Flow: for each keyword, search, then open the unseen notes one at a time, spaced by the
+configured interval; scroll for more results until a few screens bring nothing new.
+"""
+import copy
+import datetime as dt
+import random
+import re
+import threading
+import time
+import traceback
+import uuid
+
+from . import media
+from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
+from .settings import SAFE_INTERVAL, image_folder
+from .storage import StorageError, open_store
+from .system import keep_awake
+
+NOTE_URL = 'https://www.xiaohongshu.com/explore/'
+NOTE_ID = re.compile(r'[0-9a-f]{24}')
+REPEAT_WAIT = 600     # repeat mode: pause before searching all keywords again
+MAX_SCREENS = 60      # search result screens loaded per keyword
+STALE_SCREENS = 3     # consecutive screens without a new note that end a keyword
+GIVE_UP_AFTER = 3     # consecutive browser failures that end the run
+RECENT_SIZE = 12
+LOG_SIZE = 200
+
+
+class Stopped(Exception):
+    """The user asked to stop."""
+
+
+class Finished(Exception):
+    """A configured limit was reached. The message says which."""
+
+
+class Abort(Exception):
+    """The run cannot go on. The message says why."""
+
+
+def utc_now():
+    return dt.datetime.now(dt.timezone.utc).isoformat(timespec='seconds')
+
+
+def safe_name(value, fallback='unknown'):
+    return re.sub(r'[^A-Za-z0-9_-]', '_', str(value or ''))[:64] or fallback
+
+
+def short_error(exc):
+    text = re.sub(r'https?://\S+', '[URL]', str(exc)).strip()
+    return text[:300] or type(exc).__name__
+
+
+class Collector(threading.Thread):
+    def __init__(self, settings, origin='manual', echo=True):
+        super().__init__(name='xhs-collector', daemon=True)
+        self.settings = settings
+        self.echo = echo
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.run_id = uuid.uuid4().hex
+        self.browser = None
+        self.store = None
+        self.seen = set()
+        self.authors = {}
+        self.avatars = {}
+        self.failures = 0
+        self.next_at = 0.0
+        started = time.time()
+        minutes = settings['duration_minutes']
+        self.deadline = started + minutes * 60 if minutes else None
+        self.image_root = image_folder(settings) if settings['download_images'] else None
+        self.state = {
+            'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
+            'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
+            'keyword_total': len(settings['keywords']), 'keywords': list(settings['keywords']),
+            'saved': 0, 'attempted': 0, 'skipped': 0, 'duplicates': 0, 'failed': 0,
+            'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
+            'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
+            'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
+            'current': None, 'recent': [], 'log': [], 'result': None, 'result_level': None,
+        }
+
+    # ------------------------------------------------------------ shared state
+
+    def snapshot(self):
+        with self.lock:
+            return copy.deepcopy(self.state)
+
+    def _set(self, **values):
+        with self.lock:
+            self.state.update(values)
+
+    def _step(self, **values):
+        with self.lock:
+            if self.state['current'] is not None:
+                self.state['current'].update(values)
+
+    def _bump(self, key):
+        with self.lock:
+            self.state[key] += 1
+
+    def log(self, text, level='info'):
+        with self.lock:
+            self.state['log'].append({'t': time.time(), 'level': level, 'text': text})
+            del self.state['log'][:-LOG_SIZE]
+        if self.echo:
+            print(time.strftime('%H:%M:%S'), text, flush=True)
+
+    def cover_file(self, note_id):
+        """(cover image path, image folder) for a note shown in the console, or (None, None)."""
+        with self.lock:
+            items = [self.state['current']] if self.state['current'] else []
+            for item in items + self.state['recent']:
+                if item.get('note_id') == note_id and item.get('cover_file'):
+                    return item['cover_file'], self.image_root
+        return None, None
+
+    def stop(self):
+        self.stop_event.set()
+        browser = self.browser
+        if browser is not None:
+            browser.cancel()
+
+    # ------------------------------------------------------------ run
+
+    def run(self):
+        result, level = '采集结束', 'info'
+        try:
+            with keep_awake():
+                self._run()
+        except Finished as exc:
+            result = str(exc)
+        except (Stopped, Cancelled):
+            result = '已停止'
+        except (Abort, EgoError, StorageError) as exc:
+            result, level = str(exc), 'error'
+        except Exception as exc:  # keep the console alive and show the cause
+            traceback.print_exc()
+            result, level = '意外错误：' + short_error(exc), 'error'
+        finally:
+            if self.store is not None:
+                try:
+                    self.store.close()
+                except Exception:
+                    pass
+        self.log(result, level)
+        with self.lock:
+            self.state.update(running=False, phase='finished', message=result, result=result,
+                              result_level=level, current=None, next_at=None, ended_at=time.time())
+
+    def _run(self):
+        s = self.settings
+        self.browser = Browser(self.stop_event)
+        self._check()
+        self._set(message='正在打开数据存储…')
+        self.store = open_store(s)
+        self._set(storage=self.store.describe(), total=self.store.count())
+        self.log(f'数据保存到：{self.store.describe()}')
+        if self.image_root:
+            try:
+                self.image_root.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise StorageError(f'无法创建图片文件夹 {self.image_root}：{exc.strerror or exc}') from None
+            self.log(f'图片保存到：{self.image_root}')
+        if s['interval_seconds'] < SAFE_INTERVAL:
+            self.log(f'采集间隔 {s["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控', 'warn')
+        while True:
+            for index, keyword in enumerate(s['keywords'], 1):
+                self._set(keyword=keyword, keyword_index=index)
+                self._keyword(keyword)
+            if not s['repeat']:
+                raise Finished('全部关键词已采集完毕')
+            self.log(f'本轮关键词已采完，{REPEAT_WAIT // 60} 分钟后重新搜索新笔记')
+            self._set(phase='waiting', current=None, next_at=time.time() + REPEAT_WAIT,
+                      message='等待下一轮搜索')
+            self._sleep(REPEAT_WAIT)
+            self._set(next_at=None)
+
+    def _check(self):
+        if self.stop_event.is_set():
+            raise Stopped()
+        if self.deadline and time.time() >= self.deadline:
+            raise Finished(f'已运行 {self.settings["duration_minutes"]} 分钟，按设置停止')
+        target = self.settings['max_notes']
+        if target and self.state['saved'] >= target:
+            raise Finished(f'已采集 {target} 条，达到数量上限')
+
+    def _sleep(self, seconds):
+        end = time.monotonic() + seconds
+        while True:
+            self._check()
+            left = end - time.monotonic()
+            if left <= 0:
+                return
+            if self.stop_event.wait(min(left, 1.0)):
+                raise Stopped()
+
+    def _failed(self, message):
+        self.failures += 1
+        if self.failures >= GIVE_UP_AFTER:
+            raise Abort(f'连续 {self.failures} 次出错，已停止。最后一次：{message}。'
+                        '请在 ego lite 中检查小红书页面是否正常。')
+        self.log(message, 'warn')
+
+    # ------------------------------------------------------------ search
+
+    def _keyword(self, keyword):
+        navigate, previous, stale = True, None, 0
+        for _ in range(MAX_SCREENS):
+            self._check()
+            self._set(phase='searching', current=None, next_at=None,
+                      message=f'正在搜索「{keyword}」' if navigate else f'正在加载「{keyword}」的更多结果')
+            hits = self._search(keyword, navigate)
+            if hits is None:  # the search failed; start again from the top
+                navigate = True
+                continue
+            fresh = self._fresh(hits)
+            if navigate:
+                if not hits:
+                    self.log(f'「{keyword}」没有搜索结果，跳过', 'warn')
+                    return
+                self.log(f'「{keyword}」：首屏 {len(hits)} 条，其中 {len(fresh)} 条未采集')
+            navigate = False
+            signature = tuple(hit['id'] for hit in hits)
+            stale = stale + 1 if not fresh or signature == previous else 0
+            previous = signature
+            for hit in fresh:
+                if hit['id'] not in self.seen:
+                    self._pace()
+                    self._note(hit, keyword)
+            if stale >= STALE_SCREENS:
+                self.log(f'「{keyword}」暂时没有更多新笔记')
+                return
+        self.log(f'「{keyword}」已加载 {MAX_SCREENS} 屏结果，换下一个关键词')
+
+    def _search(self, keyword, navigate):
+        try:
+            hits = self.browser.call('search', 90, kw=keyword, navigate=navigate, scroll=not navigate)
+        except BrowserError as exc:
+            self._failed(f'搜索「{keyword}」出错：{exc}')
+            self._set(phase='waiting', next_at=time.time() + 30, message='搜索出错，30 秒后重试')
+            self._sleep(30)
+            return None
+        self.failures = 0
+        if not isinstance(hits, list):
+            return []
+        return [hit for hit in hits if isinstance(hit, dict) and isinstance(hit.get('id'), str)
+                and NOTE_ID.fullmatch(hit['id']) and isinstance(hit.get('url'), str)]
+
+    def _fresh(self, hits):
+        unseen = {hit['id'] for hit in hits} - self.seen
+        if unseen:
+            self.seen.update(self.store.known(unseen))
+        fresh, ids = [], set()
+        for hit in hits:
+            if hit['id'] not in self.seen and hit['id'] not in ids:
+                ids.add(hit['id'])
+                fresh.append(hit)
+        return fresh
+
+    def _pace(self):
+        """Wait out the interval since the previous note started, with ±15% jitter."""
+        wait = self.next_at - time.time()
+        if wait > 0:
+            self._set(phase='waiting', current=None, next_at=self.next_at,
+                      message=f'按采集间隔等待，约 {int(wait + 0.5)} 秒后采集下一条')
+            self._sleep(wait)
+        self._check()
+        self.next_at = time.time() + self.settings['interval_seconds'] * random.uniform(0.85, 1.15)
+        self._set(next_at=None)
+
+    # ------------------------------------------------------------ one note
+
+    def _note(self, hit, keyword):
+        note_id = hit['id']
+        self.seen.add(note_id)
+        with self.store.claim(note_id, self.run_id) as acquired:
+            if not acquired:
+                return
+            self._bump('attempted')
+            self._set(phase='collecting', message='正在采集笔记', current={
+                'note_id': note_id, 'url': NOTE_URL + note_id, 'title': '', 'author': '',
+                'type': '', 'cover_url': '', 'cover_file': '', 'step': '打开笔记'})
+            try:
+                doc = self._collect(hit, keyword)
+            except NoteUnavailable:
+                self._bump('skipped')
+                self.log(f'笔记 {note_id} 无法打开（可能已删除或不可见），跳过', 'warn')
+                return
+            except BrowserError as exc:
+                self._bump('failed')
+                self._failed(f'笔记 {note_id} 采集失败：{exc}')
+                return
+            self.failures = 0
+            self._step(step='保存')
+            inserted = self.store.save(doc)
+        if not inserted:
+            self._bump('duplicates')
+            return
+        with self.lock:
+            item = dict(self.state['current'] or {}, step='已保存', at=time.time(),
+                        images=sum(1 for image in doc['images'] if image.get('local_path')),
+                        image_total=len(doc['images']), comments=len(doc.get('comment_items') or []))
+            self.state['saved'] += 1
+            self.state['recent'].insert(0, item)
+            del self.state['recent'][RECENT_SIZE:]
+            saved = self.state['saved']
+        self._set(total=self.store.count())
+        self.log(f'已保存第 {saved} 条：{item.get("title") or note_id}')
+
+    def _collect(self, hit, keyword):
+        s = self.settings
+        note_id = hit['id']
+        doc = self.browser.call('note', 90, id=note_id, url=hit['url'])
+        if not isinstance(doc, dict):
+            raise BrowserError('笔记内容读取失败')
+        profile = doc.pop('profile_link', None)
+        doc['images'] = [image for image in doc.get('images') or [] if isinstance(image, dict)]
+        title = doc.get('title') or (doc.get('desc') or '')[:60]
+        cover = doc['images'][0].get('url') or '' if doc['images'] else ''
+        self._step(title=title or '（无标题）', author=doc.get('author') or '', type=doc.get('type') or '',
+                   cover_url=cover)
+        if s['comments']:
+            self._comments(doc)
+        if s['author_profile'] and profile:
+            self._author(doc, profile)
+        if self.image_root:
+            self._download(doc)
+        doc.update(search_keyword=keyword, url=NOTE_URL + note_id, collected_at=utc_now(),
+                   collector='xhs-collector', collection_run=self.run_id)
+        return doc
+
+    def _comments(self, doc):
+        limit = self.settings['comment_limit']
+        self._step(step=f'读取评论（最多 {limit} 条）')
+        budget = int(min(120, 30 + limit * 0.4))  # seconds the page script may scroll
+        try:
+            extra = self.browser.call('comments', budget + 30, id=doc['note_id'], limit=limit,
+                                      deadline_ms=budget * 1000)
+        except BrowserError as exc:
+            self.log(f'评论读取失败，笔记照常保存：{exc}', 'warn')
+            extra = {'comment_warning': 'comment_read_error'}
+        if not isinstance(extra, dict):
+            extra = {'comment_warning': 'comment_read_error'}
+        items = [item for item in extra.get('comment_items') or [] if isinstance(item, dict)][:limit]
+        doc.update(comment_items=items, comments_page_total=extra.get('comments_page_total'),
+                   comment_warning=extra.get('comment_warning'), comment_limit=limit,
+                   comments_saved=len(items))
+
+    def _author(self, doc, profile):
+        uid = doc.get('user_id')
+        author = self.authors.get(uid)
+        if author is None:
+            self._step(step='读取作者主页')
+            try:
+                author = self.browser.call('author', 60, url=profile)
+            except BrowserError as exc:
+                self.log(f'作者主页读取失败：{exc}', 'warn')
+                author = None
+            if isinstance(author, dict) and author.get('user_id') == uid:
+                self.authors[uid] = author
+        doc['author_profile'] = dict(author) if isinstance(author, dict) else {}
+
+    def _download(self, doc):
+        root = self.image_root
+        folder = root / doc['note_id']
+        tasks = []  # (url, path without extension, dict to update, field)
+        for index, image in enumerate(doc['images'], 1):
+            tasks.append((image.get('url'), folder / f'{index:02d}', image, 'local_path'))
+        for item in doc.get('comment_items') or []:
+            item['image_paths'] = []
+            name = safe_name(item.get('comment_id'))
+            for index, url in enumerate(item.get('image_urls') or [], 1):
+                tasks.append((url, folder / 'comments' / f'{name}-{index}', item, 'image_paths'))
+        author = doc.get('author_profile') or {}
+        avatar_key = safe_name(author.get('user_id') or doc.get('user_id'))
+        if author.get('avatar_url'):
+            if avatar_key in self.avatars:
+                author['avatar_path'] = self.avatars[avatar_key]
+            else:
+                tasks.append((author['avatar_url'], root / 'avatars' / avatar_key, author, 'avatar_path'))
+        failed = 0
+        for number, (url, stem, target, field) in enumerate(tasks, 1):
+            if self.stop_event.is_set():
+                raise Stopped()
+            self._step(step=f'下载图片 {number}/{len(tasks)}')
+            try:
+                saved = media.save_image(url, stem)
+            except media.MediaError as exc:
+                failed += 1
+                target.setdefault('download_errors', []).append(str(exc))
+                continue
+            if field == 'local_path':
+                target.update(local_path=saved['path'], bytes=saved['bytes'], sha256=saved['sha256'])
+                if target is doc['images'][0]:
+                    self._step(cover_file=saved['path'])
+            elif field == 'avatar_path':
+                target['avatar_path'] = self.avatars[avatar_key] = saved['path']
+            else:
+                target['image_paths'].append(saved['path'])
+        if failed:
+            doc['image_errors'] = failed
+            self.log(f'{failed} 张图片下载失败，笔记照常保存', 'warn')

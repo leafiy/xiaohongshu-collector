@@ -1,0 +1,6 @@
+* text=auto
+*.bat text eol=crlf
+*.command text eol=lf
+*.py text eol=lf
+*.js text eol=lf
+*.html text eol=lf

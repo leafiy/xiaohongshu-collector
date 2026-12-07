@@ -1,0 +1,424 @@
+"""Local web console: settings, start/stop, live progress, scheduled starts.
+
+Listens on 127.0.0.1 by default. `--host 0.0.0.0` opens it to the local network without
+any login, so only do that on a network you trust.
+"""
+import json
+import re
+import signal
+import socketserver
+import threading
+import time
+import traceback
+import urllib.request
+import uuid
+import webbrowser
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from . import __version__, ego, system
+from . import settings as config
+from .collector import Collector
+from .paths import IS_MAC, IS_WINDOWS
+from .storage import StorageError, count_saved, open_store
+
+STATIC = Path(__file__).resolve().parent / 'static'
+DEFAULT_PORT = 30144
+PORT_TRIES = 10
+MAX_BODY = 64 * 1024
+LOOPBACK = ('127.0.0.1', 'localhost')
+IMAGE_TYPES = {'.jpg': 'image/jpeg', '.png': 'image/png', '.gif': 'image/gif', '.webp': 'image/webp',
+               '.avif': 'image/avif', '.heic': 'image/heic'}
+CSP = ("default-src 'self'; img-src 'self' https: data:; style-src 'self' 'unsafe-inline'; "
+       "script-src 'self' 'unsafe-inline'; connect-src 'self'; frame-ancestors 'none'")
+
+
+class UserError(Exception):
+    """Shown to the user as is."""
+
+
+def platform_name():
+    return 'mac' if IS_MAC else 'windows' if IS_WINDOWS else 'linux'
+
+
+class App:
+    def __init__(self, lan=False):
+        self.lock = threading.RLock()
+        self.lan = lan
+        self.settings = config.load()
+        self.collector = None       # the current or most recent run
+        self.reaped = None          # run_id of the last run whose end was handled
+        self.jobs = {}
+        self.notices = []           # scheduler messages, shown with the run log
+        self.closing = False
+        self.count = {'value': None, 'error': None, 'busy': False, 'storage': ''}
+        self.count_generation = 0
+        self.ego_cache = (0.0, None)
+
+    # ------------------------------------------------------------ status
+
+    def running(self):
+        return self.collector is not None and self.collector.is_alive()
+
+    def ego(self, fresh=False):
+        checked, status = self.ego_cache
+        if fresh or status is None or time.monotonic() - checked > 5:
+            path = ego.find_ego()
+            status = {'installed': bool(path), 'path': path or '', 'download_url': ego.DOWNLOAD_URL}
+            self.ego_cache = (time.monotonic(), status)
+        return status
+
+    def _reap(self):
+        collector = self.collector
+        if collector is not None and not collector.is_alive() and self.reaped != collector.run_id:
+            self.reaped = collector.run_id
+            self.refresh_count()
+
+    def state(self):
+        with self.lock:
+            self._reap()
+            jobs = [dict(job['view'], id=key) for key, job in self.jobs.items()]
+            return {
+                'app': 'xhs-collector', 'version': __version__, 'platform': platform_name(),
+                'now': time.time(), 'lan': self.lan, 'settings': self.settings,
+                'image_dir': str(config.image_folder(self.settings)),
+                'limits': {'min_interval': config.MIN_INTERVAL, 'safe_interval': config.SAFE_INTERVAL,
+                           'max_comments': config.MAX_COMMENTS},
+                'ego': self.ego(), 'running': self.running(),
+                'run': self.collector.snapshot() if self.collector else None,
+                'count': dict(self.count), 'jobs': sorted(jobs, key=lambda job: job['at']),
+                'notices': list(self.notices),
+            }
+
+    def notice(self, text, level='info'):
+        print(time.strftime('%H:%M:%S'), text, flush=True)
+        with self.lock:
+            self.notices.append({'t': time.time(), 'level': level, 'text': text})
+            del self.notices[:-20]
+
+    def refresh_count(self, data=None):
+        """Count saved notes in the background; for MongoDB this also creates the collection."""
+        with self.lock:
+            self.count_generation += 1
+            generation = self.count_generation
+            settings = dict(self.settings)
+            self.count['busy'] = True
+
+        def work():
+            value, error, label = None, None, ''
+            try:
+                value, label = count_saved(settings)
+            except StorageError as exc:
+                error = str(exc)
+            except Exception as exc:
+                error = '读取失败：' + str(exc)[:200]
+            with self.lock:
+                if generation == self.count_generation:
+                    self.count = {'value': value, 'error': error, 'busy': False, 'storage': label}
+
+        threading.Thread(target=work, name='count', daemon=True).start()
+        return {}
+
+    def thumbnail(self, note_id):
+        if not re.fullmatch(r'[0-9a-f]{24}', note_id) or self.collector is None:
+            return None
+        file, root = self.collector.cover_file(note_id)
+        if not file or not root:
+            return None
+        try:
+            file, root = Path(file).resolve(), Path(root).resolve()
+            if file.is_relative_to(root) and file.is_file():
+                return file
+        except OSError:
+            pass
+        return None
+
+    # ------------------------------------------------------------ settings and runs
+
+    def save_settings(self, data):
+        with self.lock:
+            new = config.validate(data, base=self.settings)
+            try:
+                config.save(new)
+            except OSError as exc:
+                raise UserError(f'设置保存失败：{exc}') from None
+            storage_keys = ('storage', 'data_dir', 'mongo_uri', 'mongo_collection')
+            changed = any(new[key] != self.settings[key] for key in storage_keys)
+            self.settings = new
+        if changed or self.count['value'] is None:
+            self.refresh_count()
+        return {'settings': new}
+
+    def start(self, data=None, origin='manual', snapshot=None):
+        with self.lock:
+            if self.closing:
+                raise UserError('控制台正在关闭')
+            if self.running():
+                raise UserError('已有采集任务在运行')
+            if snapshot is None:
+                if data:
+                    self.save_settings(data)
+                snapshot = self.settings
+            if not snapshot['keywords']:
+                raise UserError('请至少填写一个关键词')
+            if not self.ego(fresh=True)['installed']:
+                raise UserError(ego.MISSING)
+            self._reap()
+            collector = Collector(dict(snapshot), origin=origin)
+            collector.start()
+            self.collector = collector
+        return {}
+
+    def stop(self, data=None):
+        with self.lock:
+            if not self.running():
+                raise UserError('当前没有运行中的任务')
+            self.collector.stop()
+        return {}
+
+    def test_storage(self, data):
+        """Check a storage choice before saving it. MongoDB collections are created here."""
+        settings = config.validate(data, base=self.settings)
+        store = open_store(settings)
+        try:
+            return {'count': store.count(), 'storage': store.describe()}
+        finally:
+            store.close()
+
+    # ------------------------------------------------------------ scheduled starts
+
+    def add_job(self, data):
+        at = data.get('at')
+        now = time.time()
+        if isinstance(at, bool) or not isinstance(at, (int, float)) or not now + 5 < at < now + 366 * 86400:
+            raise UserError('请选择将来的启动时间')
+        snapshot = config.validate(data.get('settings') or {}, base=self.settings)
+        if not snapshot['keywords']:
+            raise UserError('请至少填写一个关键词')
+        with self.lock:
+            if len(self.jobs) >= 50:
+                raise UserError('定时任务最多 50 个')
+            self.jobs[uuid.uuid4().hex[:12]] = {'at': float(at), 'settings': snapshot, 'view': {
+                'at': float(at), 'keywords': snapshot['keywords'], 'max_notes': snapshot['max_notes'],
+                'duration_minutes': snapshot['duration_minutes'],
+                'interval_seconds': snapshot['interval_seconds']}}
+        return {}
+
+    def cancel_job(self, data):
+        with self.lock:
+            self.jobs.pop(str(data.get('id')), None)
+        return {}
+
+    def scheduler(self):
+        while not self.closing:
+            time.sleep(1)
+            with self.lock:
+                if self.closing:
+                    return
+                self._reap()
+                due = sorted((job['at'], key) for key, job in self.jobs.items() if job['at'] <= time.time())
+                for _, key in due:
+                    job = self.jobs.pop(key)
+                    try:
+                        self.start(snapshot=job['settings'], origin='schedule')
+                        self.notice('定时任务已开始：' + '、'.join(job['settings']['keywords']))
+                    except UserError as exc:
+                        self.notice(f'定时任务未启动：{exc}', 'warn')
+
+    # ------------------------------------------------------------ ego lite
+
+    def ego_check(self, data):
+        status = dict(self.ego(fresh=True))
+        if status['installed']:
+            status['ready'], status['message'] = ego.check_ready()
+        return {'ego': status}
+
+    def ego_open(self, data):
+        return {'message': ego.open_login_page()}
+
+    def ego_login(self, data):
+        if self.running():
+            raise UserError('采集进行中，为避免打扰采集页面，暂不检查登录状态')
+        code, text = ego.login_status()
+        return {'login': code, 'message': text}
+
+    # ------------------------------------------------------------ folders
+
+    @staticmethod
+    def _path(data):
+        value = data.get('path')
+        if not isinstance(value, str) or not value.strip():
+            raise UserError('没有填写路径')
+        path = Path(value.strip()).expanduser()
+        if not path.is_absolute():
+            raise UserError('请填写完整路径')
+        return path
+
+    def folder_open(self, data):
+        path = self._path(data)
+        if not path.is_dir():
+            raise UserError('文件夹还不存在，开始采集后会自动创建')
+        system.open_folder(path)
+        return {}
+
+    def folder_pick(self, data):
+        start = data.get('path') if isinstance(data.get('path'), str) else ''
+        try:
+            return {'path': system.pick_folder(start)}
+        except OSError as exc:
+            raise UserError(str(exc)) from None
+
+    def shutdown(self):
+        with self.lock:
+            self.closing = True
+            self.jobs.clear()
+            collector = self.collector if self.running() else None
+        if collector is not None:
+            print('正在停止采集…', flush=True)
+            collector.stop()
+            collector.join(20)
+
+
+class Handler(BaseHTTPRequestHandler):
+    server_version = 'xhs-collector'
+    routes = {
+        '/api/settings': 'save_settings', '/api/start': 'start', '/api/stop': 'stop',
+        '/api/count': 'refresh_count', '/api/storage/test': 'test_storage',
+        '/api/schedule/add': 'add_job', '/api/schedule/cancel': 'cancel_job',
+        '/api/ego/check': 'ego_check', '/api/ego/open': 'ego_open', '/api/ego/login': 'ego_login',
+        '/api/folder/open': 'folder_open', '/api/folder/pick': 'folder_pick',
+    }
+
+    def log_message(self, *args):
+        pass
+
+    def _send(self, code, body, content_type, extra=()):
+        self.send_response(code)
+        self.send_header('Content-Type', content_type)
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.send_header('X-Content-Type-Options', 'nosniff')
+        self.send_header('Referrer-Policy', 'no-referrer')
+        for name, value in extra:
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _json(self, value, code=200):
+        body = json.dumps(value, ensure_ascii=False).encode('utf-8')
+        self._send(code, body, 'application/json; charset=utf-8')
+
+    def _host_ok(self):
+        """On loopback, refuse other host names: blocks DNS-rebinding pages from reaching the API."""
+        if not self.server.loopback:
+            return True
+        port = self.server.server_address[1]
+        host = (self.headers.get('Host') or '').lower()
+        return host in {f'{name}:{port}' for name in LOOPBACK}
+
+    def do_GET(self):
+        if not self._host_ok():
+            return self._json({'error': '拒绝访问'}, 403)
+        path = urlsplit(self.path).path
+        app = self.server.app
+        if path in ('/', '/index.html'):
+            return self._send(200, (STATIC / 'index.html').read_bytes(), 'text/html; charset=utf-8',
+                              [('Content-Security-Policy', CSP), ('X-Frame-Options', 'DENY')])
+        if path == '/api/ping':
+            return self._json({'app': 'xhs-collector', 'version': __version__})
+        if path == '/api/state':
+            return self._json(app.state())
+        if path.startswith('/api/thumb/'):
+            file = app.thumbnail(path[len('/api/thumb/'):])
+            if file is not None:
+                kind = IMAGE_TYPES.get(file.suffix.lower(), 'application/octet-stream')
+                return self._send(200, file.read_bytes(), kind)
+        return self._json({'error': '未找到'}, 404)
+
+    def do_POST(self):
+        # A page from another site cannot forge the Origin header of a browser request.
+        if not self._host_ok() or self.headers.get('Origin') != 'http://' + (self.headers.get('Host') or ''):
+            return self._json({'error': '拒绝访问'}, 403)
+        name = self.routes.get(urlsplit(self.path).path)
+        if name is None:
+            return self._json({'error': '未找到'}, 404)
+        try:
+            length = int(self.headers.get('Content-Length') or 0)
+            if not 0 <= length <= MAX_BODY:
+                raise UserError('请求过大')
+            data = json.loads(self.rfile.read(length) or b'{}')
+            if not isinstance(data, dict):
+                raise UserError('请求格式无效')
+            result = getattr(self.server.app, name)(data)
+        except (UserError, config.SettingsError, StorageError, ego.EgoError) as exc:
+            return self._json({'error': str(exc)}, 400)
+        except ValueError:
+            return self._json({'error': '请求格式无效'}, 400)
+        except Exception as exc:
+            traceback.print_exc()
+            return self._json({'error': f'内部错误：{exc}'}, 500)
+        self._json(result or {})
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    # On Windows SO_REUSEADDR lets a second process take the same port; never set it there.
+    allow_reuse_address = not IS_WINDOWS
+
+    def server_bind(self):
+        # HTTPServer.server_bind does a reverse DNS lookup that can stall for seconds; skip it.
+        socketserver.TCPServer.server_bind(self)
+        host, port = self.server_address[:2]
+        self.server_name, self.server_port = host, port
+
+
+def _console_on(port):
+    """Whether our own console already answers on this port."""
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(f'http://127.0.0.1:{port}/api/ping', timeout=2) as response:
+            return json.loads(response.read()).get('app') == 'xhs-collector'
+    except Exception:
+        return False
+
+
+def serve(host='127.0.0.1', port=DEFAULT_PORT, open_browser=True):
+    lan = host not in LOOPBACK
+    server, error = None, None
+    for candidate in range(port, port + PORT_TRIES):
+        try:
+            server = Server((host, candidate), Handler)
+            break
+        except OSError as exc:
+            error = exc
+            if _console_on(candidate):
+                url = f'http://127.0.0.1:{candidate}/'
+                print(f'控制台已经在运行：{url}', flush=True)
+                if open_browser:
+                    webbrowser.open(url)
+                return
+    if server is None:
+        raise SystemExit(f'无法使用端口 {port}～{port + PORT_TRIES - 1}（{error}）。可以用 --port 指定其他端口。')
+
+    app = App(lan=lan)
+    server.app = app
+    server.loopback = not lan
+    url = f'http://127.0.0.1:{server.server_port}/'
+    print(f'小红书采集器 v{__version__}', flush=True)
+    print(f'控制台：{url}', flush=True)
+    if lan:
+        print(f'已允许局域网访问（{host}）。控制台没有登录验证，请只在可信的网络中使用。', flush=True)
+    print('保持这个窗口打开；关闭窗口或按 Ctrl+C 会停止采集。', flush=True)
+    app.refresh_count()
+    threading.Thread(target=app.scheduler, name='scheduler', daemon=True).start()
+    if open_browser:
+        threading.Timer(0.8, webbrowser.open, args=(url,)).start()
+    signal.signal(signal.SIGTERM, signal.default_int_handler)
+    try:
+        server.serve_forever(poll_interval=0.5)
+    except KeyboardInterrupt:
+        print('\n正在退出…', flush=True)
+    finally:
+        app.shutdown()
+        server.server_close()
