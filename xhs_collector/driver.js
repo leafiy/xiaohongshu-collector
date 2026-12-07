@@ -2,13 +2,25 @@
 // and reads the single `XHS_RESULT:<base64 JSON>` line printed at the end.
 // Stop markers are built by concatenation so they never appear verbatim in echoed source.
 const task = await taskSpace("小红书采集");
-const search = task.page("p1");
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const stop = (reason) => Error("XHS_STOP_" + reason);
 
-async function tab(label) {
-  const pages = await task.pages();
-  return pages.some((p) => p.label === label) ? task.page(label) : await task.newPage();
+// ego lite names new tabs itself (p1, p2, ...), so newPage() cannot be asked for a given name:
+// looking for a fixed name and calling newPage() when it is missing opens one more tab on every
+// call once that tab was closed, until ego lite refuses to open more. Use the two lowest-numbered
+// tabs instead: the first shows search results, the second notes and author pages. Close the rest,
+// which also clears tabs left behind by older versions.
+async function tabs() {
+  const number = (label) => Number(String(label).replace(/\D/g, "")) || 0;
+  const labels = async () => (await task.pages()).map((p) => p.label).sort((a, b) => number(a) - number(b));
+  let open = await labels();
+  for (const label of open.slice(2)) await task.page(label).close().catch(() => {});
+  if (open.length < 2) {
+    for (let i = open.length; i < 2; i++) await task.newPage();
+    open = await labels();
+    if (open.length < 2) throw Error("ego lite did not open the tabs the collector needs");
+  }
+  return { search: task.page(open[0]), work: task.page(open[1]) };
 }
 
 // Stop at once on a login wall or a verification page; never try to get around them.
@@ -24,16 +36,20 @@ async function gate(page) {
 
 // A tab may still show the login wall from an earlier session; check pages only after loading them.
 async function searchNotes() {
-  if (input.navigate) {
+  const { search } = await tabs();
+  // Load more results only while the tab still shows this keyword (it may have been closed and replaced).
+  const continuing = !input.navigate && await search.evaluate(() =>
+    location.pathname === "/search_result" ? new URLSearchParams(location.search).get("keyword") : null) === input.kw;
+  if (!continuing) {
     await search.goto("https://www.xiaohongshu.com/search_result?keyword=" + encodeURIComponent(input.kw));
   } else {
     await gate(search);
-  }
-  if (input.scroll) {
-    await search.evaluate(() => {
-      const cards = document.querySelectorAll("section.note-item");
-      if (cards.length) cards[cards.length - 1].scrollIntoView({ block: "end" });
-    });
+    if (input.scroll) {
+      await search.evaluate(() => {
+        const cards = document.querySelectorAll("section.note-item");
+        if (cards.length) cards[cards.length - 1].scrollIntoView({ block: "end" });
+      });
+    }
   }
   const deadline = Date.now() + 20000;
   while (true) {
@@ -51,7 +67,7 @@ async function searchNotes() {
 }
 
 async function readNote() {
-  const page = await tab("p2");
+  const { work: page } = await tabs();
   await page.goto(input.url);
   await delay(2100);
   await gate(page);
@@ -93,9 +109,9 @@ async function readNote() {
   return note;
 }
 
-// Reads the comments of the note open in tab p2 (call readNote first).
+// Reads the comments of the note open in the work tab (call readNote first).
 async function readComments() {
-  const page = task.page("p2");
+  const { work: page } = await tabs();
   const limit = Math.max(1, Math.min(200, Number(input.limit) || 50));
   const deadline = Date.now() + (Number(input.deadline_ms) || 60000);
   const seen = new Map();
@@ -163,7 +179,7 @@ async function readComments() {
 }
 
 async function readAuthor() {
-  const page = await tab("p3");
+  const { work: page } = await tabs();
   await page.goto(input.url);
   await delay(1800);
   await gate(page);

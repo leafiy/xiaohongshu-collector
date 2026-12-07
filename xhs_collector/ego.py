@@ -139,8 +139,18 @@ def _communicate(proc, script, timeout):
     return (out or '') + '\n' + (err or '')
 
 
+_STACK = re.compile(r'^\s+at\s|process exited with code')
+_HEADLINE = re.compile(r'^\w*Error(?: \[[^\]]*\])?: ')
+
+
 def summarize(output):
-    text = re.sub(r'https?://\S+', '[URL]', output).strip()
+    """The error message of a failed script, without the stack trace that used to crowd it out."""
+    lines = [line for line in re.sub(r'https?://\S+', '[URL]', output).splitlines()
+             if line.strip() and not _STACK.search(line)]
+    heads = [i for i, line in enumerate(lines) if _HEADLINE.match(line)]
+    if heads:
+        return '\n'.join(lines[heads[-1]:])[:300]
+    text = '\n'.join(lines).strip()
     return text[-300:] if text else '没有输出'
 
 
@@ -212,7 +222,7 @@ def check_ready():
 LOGIN_SCRIPT = r'''
 const t = await taskSpace("小红书登录检查");
 const pages = await t.pages();
-const p = pages.some((x) => x.label === "p1") ? t.page("p1") : await t.newPage();
+const p = pages.length ? t.page(pages[0].label) : await t.newPage();
 await p.goto("https://www.xiaohongshu.com/explore");
 await new Promise((r) => setTimeout(r, 1500));
 const state = await p.evaluate(() => {
