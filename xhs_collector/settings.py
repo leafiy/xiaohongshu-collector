@@ -12,6 +12,11 @@ MIN_INTERVAL = 10       # seconds between two notes; hard floor
 SAFE_INTERVAL = 60      # below this the console warns about platform risk control
 MAX_COMMENTS = 200
 MAX_KEYWORDS = 100
+# Account rest: after a batch of notes the account pauses for some hours, whatever the interval.
+# 500 notes + 5 hours is what long use showed to be very safe; it is the default and the advice.
+REST_AFTER = (100, 500)     # notes per batch
+REST_HOURS = (1, 10)
+RECOMMENDED_REST = (500, 5)
 
 
 class SettingsError(ValueError):
@@ -27,6 +32,9 @@ def defaults():
         'max_notes': 0,
         'duration_minutes': 0,
         'repeat': False,
+        'account_rest': True,
+        'rest_after': RECOMMENDED_REST[0],
+        'rest_hours': RECOMMENDED_REST[1],
         'download_images': True,
         'comments': False,
         'comment_limit': 50,
@@ -135,6 +143,9 @@ def validate(data, base=None):
         'max_notes': _integer(merged['max_notes'], 0, 1000000, '采集数量上限'),
         'duration_minutes': _integer(merged['duration_minutes'], 0, 7 * 24 * 60, '运行时长（分钟）'),
         'repeat': _flag(merged['repeat'], '持续模式'),
+        'account_rest': _flag(merged['account_rest'], '分批休息'),
+        'rest_after': _integer(merged['rest_after'], *REST_AFTER, '每批采集条数'),
+        'rest_hours': _integer(merged['rest_hours'], *REST_HOURS, '休息时长（小时）'),
         'download_images': _flag(merged['download_images'], '下载图片'),
         'comments': _flag(merged['comments'], '采集评论'),
         'comment_limit': _integer(merged['comment_limit'], 1, MAX_COMMENTS, '每条笔记的评论数'),

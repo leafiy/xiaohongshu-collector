@@ -19,7 +19,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, ego, system
+from . import __version__, ego, rest, system
 from . import settings as config
 from .collector import Collector
 from .paths import IS_MAC, IS_WINDOWS
@@ -98,6 +98,7 @@ class App:
                 'image_dir': str(config.image_folder(self.settings)),
                 'limits': {'min_interval': config.MIN_INTERVAL, 'safe_interval': config.SAFE_INTERVAL,
                            'max_comments': config.MAX_COMMENTS},
+                'rest': rest.status(self.settings),
                 'ego': self.ego(), 'running': self.running(), 'restart_needed': self.restart_needed(),
                 'run': self.collector.snapshot() if self.collector else None,
                 'count': dict(self.count), 'jobs': sorted(jobs, key=lambda job: job['at']),

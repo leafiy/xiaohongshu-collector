@@ -3,7 +3,8 @@
 Flow: for each keyword, search, then open the unseen notes one at a time, spaced by the
 configured interval; scroll for more results until a few screens bring nothing new.
 A run opens each note at most once. With `dedupe` off, notes saved by earlier runs are
-collected again and their saved record is replaced.
+collected again and their saved record is replaced. With `account_rest` on, a full batch
+(see rest.py) pauses the run for hours; it then searches the keyword again from the top.
 """
 import copy
 import datetime as dt
@@ -14,7 +15,7 @@ import time
 import traceback
 import uuid
 
-from . import media
+from . import media, rest
 from .ego import COLLECT_SPACE, Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .settings import SAFE_INTERVAL, image_folder
 from .storage import UPDATED, StorageError, open_store
@@ -55,6 +56,13 @@ def short_error(exc):
     return text[:300] or type(exc).__name__
 
 
+def when(timestamp):
+    """`14:30` today, `12月8日 02:30` on another day."""
+    moment, today = time.localtime(timestamp), time.localtime()
+    hour = f'{moment.tm_hour:02d}:{moment.tm_min:02d}'
+    return hour if moment[:3] == today[:3] else f'{moment.tm_mon}月{moment.tm_mday}日 {hour}'
+
+
 class Collector(threading.Thread):
     def __init__(self, settings, origin='manual', echo=True, takeover=None):
         super().__init__(name='xhs-collector', daemon=True)
@@ -75,6 +83,7 @@ class Collector(threading.Thread):
         minutes = settings['duration_minutes']
         self.deadline = started + minutes * 60 if minutes else None
         self.image_root = image_folder(settings) if settings['download_images'] else None
+        batch = rest.status(settings)
         self.state = {
             'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
             'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
@@ -83,6 +92,7 @@ class Collector(threading.Thread):
             'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
             'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
+            'batch': batch['count'], 'batch_cap': batch['cap'],
             'current': None, 'recent': [], 'log': [], 'result': None, 'result_level': None,
         }
 
@@ -176,6 +186,12 @@ class Collector(threading.Thread):
             self.log(f'采集间隔 {s["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控', 'warn')
         if not s['dedupe']:
             self.log('去重已关闭：以前采过的笔记也会重新采集，并用最新数据覆盖原记录')
+        batch = rest.status(s)
+        if batch['cap']:
+            self.log(f'分批休息：每采集 {batch["cap"]} 条休息 {batch["hours"]} 小时，不受采集间隔影响。'
+                     f'当前账号本批已采 {batch["count"]} 条')
+        else:
+            self.log('分批休息已关闭：账号会一直连续采集，长时间运行更容易触发风控', 'warn')
         while True:
             for index, keyword in enumerate(s['keywords'], 1):
                 self._set(keyword=keyword, keyword_index=index)
@@ -207,6 +223,27 @@ class Collector(threading.Thread):
             if self.stop_event.wait(min(left, 1.0)):
                 raise Stopped()
 
+    def _rest_due(self):
+        """When the account's rest ends if its batch is full, else None."""
+        return rest.status(self.settings)['until']
+
+    def _rest_if_due(self):
+        """Pause the run until the account has rested. True if it rested."""
+        batch = rest.status(self.settings)
+        until = batch['until']
+        if until is None:
+            return False
+        self.log(f'当前账号本批已采 {batch["count"]} 条，按设置休息 {batch["hours"]} 小时，'
+                 f'{when(until)} 后自动继续')
+        self._set(phase='resting', current=None, next_at=until, batch=batch['count'],
+                  message=f'本批已采 {batch["count"]} 条，账号休息到 {when(until)}')
+        # Wall-clock time, not _sleep's monotonic clock: on macOS that stops while the computer sleeps.
+        while time.time() < until:
+            self._sleep(min(until - time.time(), 60))
+        self._set(next_at=None, batch=0)
+        self.log('休息结束，重新搜索后继续采集')
+        return True
+
     def _failed(self, message):
         self.failures += 1
         if self.failures >= GIVE_UP_AFTER:
@@ -217,9 +254,13 @@ class Collector(threading.Thread):
     # ------------------------------------------------------------ search
 
     def _keyword(self, keyword):
-        navigate, previous, stale = True, None, 0
-        for _ in range(MAX_SCREENS):
+        navigate, previous, stale, screens = True, None, 0, 0
+        while screens < MAX_SCREENS:
             self._check()
+            if self._rest_if_due():
+                # Result links from hours ago may have expired: start the keyword over.
+                navigate, previous, stale, screens = True, None, 0, 0
+            screens += 1
             self._set(phase='searching', current=None, next_at=None,
                       message=f'正在搜索「{keyword}」' if navigate else f'正在加载「{keyword}」的更多结果')
             hits = self._search(keyword, navigate)
@@ -238,9 +279,12 @@ class Collector(threading.Thread):
             stale = stale + 1 if not fresh or signature == previous else 0
             previous = signature
             for hit in fresh:
-                if hit['id'] not in self.seen:
-                    self._pace()
-                    self._note(hit, keyword)
+                if hit['id'] in self.seen:
+                    continue
+                if self._rest_due():
+                    break  # the account rests at the top of the loop, then searches again
+                self._pace()
+                self._note(hit, keyword)
             if stale >= STALE_SCREENS:
                 self.log(f'「{keyword}」暂时没有更多新笔记')
                 return
@@ -292,6 +336,7 @@ class Collector(threading.Thread):
             if not acquired:
                 return
             self._bump('attempted')
+            self._set(batch=rest.record(self.settings))
             self._set(phase='collecting', message='正在采集笔记', current={
                 'note_id': note_id, 'url': NOTE_URL + note_id, 'title': '', 'author': '',
                 'type': '', 'cover_url': '', 'cover_file': '', 'step': '打开笔记'})

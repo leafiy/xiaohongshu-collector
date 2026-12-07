@@ -92,7 +92,8 @@ input[type=text], input[type=number], input[type=datetime-local], textarea {
 }
 input[type=number] { width: 96px; text-align: right; }
 textarea { resize: vertical; min-height: 84px; line-height: 1.5; }
-input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px rgba(43, 108, 176, .15); }
+select { border: 1px solid var(--line-strong); border-radius: 8px; background: #fff; padding: 6px 8px; outline: none; }
+input:focus, textarea:focus, select:focus { border-color: var(--focus); box-shadow: 0 0 0 3px rgba(43, 108, 176, .15); }
 .inline { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: start; margin-bottom: 14px; }
 .grid2 > .field { margin-bottom: 0; }
@@ -104,6 +105,9 @@ input:focus, textarea:focus { border-color: var(--focus); box-shadow: 0 0 0 3px 
 .check b { font-weight: 550; display: block; }
 .check small { color: var(--muted); font-size: 12px; display: block; }
 .sub { margin: 0 0 8px 26px; padding: 10px 12px; background: #f8f7f4; border-radius: 8px; }
+.sub .hint { display: block; margin-top: 6px; }
+.sub .tip { margin-top: 8px; font-size: 13px; color: var(--ok); display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
+#restBox { margin-bottom: 14px; }
 .divider { height: 1px; background: var(--line); margin: 6px 0; }
 
 .callout { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: -4px 0 14px; }
@@ -274,6 +278,29 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         </div>
       </div>
       <p id="intervalWarn" class="callout warn" hidden>间隔低于 1 分钟，可能触发小红书风控（滑块验证、搜索受限，严重时账号被限制）。建议保持默认的 60 秒。</p>
+      <label class="check">
+        <input id="account_rest" data-setting type="checkbox">
+        <span><b>分批休息</b><small>账号采够一批就强制暂停，休息够了自动继续。不管采集间隔填多少都生效</small></span>
+      </label>
+      <div id="restBox" class="sub">
+        <div class="inline">
+          每采集 <input id="rest_after" data-setting type="number" min="100" max="500" step="50" inputmode="numeric"> 条，休息
+          <select id="rest_hours" data-setting aria-label="休息时长">
+            <option value="1">1 小时</option><option value="2">2 小时</option><option value="3">3 小时</option>
+            <option value="4">4 小时</option><option value="5">5 小时（推荐）</option><option value="6">6 小时</option>
+            <option value="7">7 小时</option><option value="8">8 小时</option><option value="9">9 小时</option>
+            <option value="10">10 小时</option>
+          </select>
+        </div>
+        <span class="hint">每批 100～500 条，休息 1～10 小时</span>
+        <p class="tip">
+          <span>推荐 <b>500 条 + 5 小时</b>：作者长期使用总结出的设置，非常稳</span>
+          <button id="restRecommend" class="btn small" type="button" hidden>用推荐设置</button>
+        </p>
+        <p class="hint">按这台电脑登录的小红书账号计数。停止后再开始不会清零，账号停采满休息时长后才从 0 重新计数。</p>
+        <p id="restStatus" class="hint"></p>
+      </div>
+      <p id="restOffWarn" class="callout warn" hidden>关闭后，无论间隔多长，账号都会一直连续采集，长时间挂机更容易触发风控。推荐开启：每 500 条休息 5 小时。</p>
       <div class="grid2">
         <label class="field">
           <span>最多采集</span>
@@ -448,7 +475,9 @@ const ui = {
   nowKey: null, recentKey: null, logKey: null, jobsKey: null, timer: null,
 };
 const remote = !['127.0.0.1', 'localhost'].includes(location.hostname);
-const PHASES = { starting: '准备中', searching: '搜索中', collecting: '采集中', waiting: '等待中' };
+const PHASES = { starting: '准备中', searching: '搜索中', collecting: '采集中', waiting: '等待中', resting: '账号休息中' };
+const WAITING = ['waiting', 'resting'];
+const REST_RECOMMENDED = { after: 500, hours: 5 };  // settings.RECOMMENDED_REST
 
 async function api(path, body) {
   const init = body === undefined
@@ -500,6 +529,7 @@ function duration(seconds) {
   return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 }
 const serverNow = () => Date.now() / 1000 + ui.offset;
+const countdown = (seconds) => seconds < 60 ? `${seconds} 秒` : duration(seconds);
 
 // ------------------------------------------------------------ settings form
 
@@ -519,6 +549,9 @@ function readForm() {
     max_notes: number('max_notes'),
     duration_minutes: number('duration'),
     repeat: $('repeat').checked,
+    account_rest: $('account_rest').checked,
+    rest_after: number('rest_after'),
+    rest_hours: Number($('rest_hours').value),
     download_images: $('download_images').checked,
     image_dir: $('image_dir').value.trim(),
     comments: $('comments').checked,
@@ -537,6 +570,9 @@ function fillForm(s) {
   $('max_notes').value = s.max_notes;
   $('duration').value = s.duration_minutes;
   $('repeat').checked = s.repeat;
+  $('account_rest').checked = s.account_rest;
+  $('rest_after').value = s.rest_after;
+  $('rest_hours').value = String(s.rest_hours);
   $('download_images').checked = s.download_images;
   $('image_dir').value = s.image_dir;
   $('comments').checked = s.comments;
@@ -569,6 +605,11 @@ function syncForm() {
   $('intervalWarn').hidden = !(Number.isFinite(interval) && interval < safe);
   $('intervalRate').textContent = Number.isFinite(interval) && interval > 0
     ? `（约每小时 ${Math.round(3600 / interval)} 条）` : '';
+  const resting = $('account_rest').checked;
+  $('restBox').hidden = !resting;
+  $('restOffWarn').hidden = resting;
+  $('restRecommend').hidden = number('rest_after') === REST_RECOMMENDED.after
+    && Number($('rest_hours').value) === REST_RECOMMENDED.hours;
 }
 function setDirty(value) {
   ui.dirty = value;
@@ -620,9 +661,18 @@ function render() {
   renderEgo(d);
   renderDirty();
   renderRun(d);
+  renderRest(d);
   renderCount(d);
   renderJobs(d);
   renderLog(d);
+}
+
+// The account's batch under the saved settings; the count survives stopping and starting.
+function renderRest(d) {
+  const r = d.rest;
+  $('restStatus').textContent = !r ? ''
+    : r.until && r.until > serverNow() ? `当前账号正在休息（本批已采 ${r.count} 条），${dateTime(r.until)} 后继续采集`
+    : `当前账号本批已采 ${r.cap ? `${r.count} / ${r.cap}` : r.count} 条`;
 }
 
 function renderEgo(d) {
@@ -653,7 +703,7 @@ function renderRun(d) {
   let label = '空闲', tone = '', message = '填好关键词后点「开始采集」';
   if (run && running) {
     label = PHASES[run.phase] || '运行中';
-    tone = run.phase === 'waiting' ? 'wait' : 'live';
+    tone = WAITING.includes(run.phase) ? 'wait' : 'live';
     message = run.message || '';
   } else if (run) {
     const failed = run.result_level === 'error';
@@ -671,6 +721,7 @@ function renderRun(d) {
 
   $('runDetail').textContent = run ? [
     run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
+    run.batch_cap ? `账号本批 ${run.batch}/${run.batch_cap}` : '',
     `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
     run.updated ? `覆盖旧记录 ${run.updated}` : '',
     run.duplicates ? `重复 ${run.duplicates}` : '',
@@ -690,7 +741,7 @@ function renderNow(d) {
   if (!current) {
     ui.nowKey = null;
     if (!d.running) $('nowIdle').textContent = run ? '本次采集已结束，结果见下方「最近采集」和运行日志' : '开始采集后，这里会显示正在采集的笔记';
-    else if (run.phase !== 'waiting') $('nowIdle').textContent = run.message || '准备中…';
+    else if (!WAITING.includes(run.phase)) $('nowIdle').textContent = run.message || '准备中…';
     return;
   }
   const key = `${current.note_id}|${current.cover_file ? 1 : 0}|${current.cover_url || ''}`;
@@ -789,10 +840,12 @@ function tick() {
   const end = run.ended_at || serverNow();
   $('statElapsed').textContent = duration(end - run.started_at);
   const next = d.running && run.next_at ? Math.max(0, Math.round(run.next_at - serverNow())) : null;
-  $('statNext').textContent = next !== null ? `${next} 秒` : d.running && run.phase === 'collecting' ? '进行中' : '—';
-  if (d.running && run.phase === 'waiting' && next !== null) {
+  $('statNext').textContent = next !== null ? countdown(next) : d.running && run.phase === 'collecting' ? '进行中' : '—';
+  if (d.running && run.phase === 'resting' && next !== null) {
+    $('nowIdle').textContent = `${run.message}，还剩 ${countdown(next)}，到点自动继续`;
+  } else if (d.running && run.phase === 'waiting' && next !== null) {
     $('nowIdle').textContent = run.message && run.message.startsWith('按采集间隔')
-      ? `等待采集间隔，${next} 秒后采集下一条` : `${run.message}（${next} 秒）`;
+      ? `等待采集间隔，${next} 秒后采集下一条` : `${run.message}（${countdown(next)}）`;
   }
   let ratio = null, text = '';
   if (run.target) {
@@ -892,8 +945,17 @@ $('startStop').onclick = () => busy($('startStop'), async () => {
   await claimable('/api/start', form);
   await refresh();
   if (ui.data) fillForm(ui.data.settings);
-  toast('已开始采集', 'ok');
+  const rest = ui.data && ui.data.rest;
+  toast(rest && rest.until && rest.until > serverNow()
+    ? `已开始。当前账号还在休息，${dateTime(rest.until)} 后自动开始采集` : '已开始采集', 'ok');
 });
+
+$('restRecommend').onclick = () => {
+  $('rest_after').value = REST_RECOMMENDED.after;
+  $('rest_hours').value = String(REST_RECOMMENDED.hours);
+  setDirty(true);
+  syncForm();
+};
 
 $('egoRecheck').onclick = () => busy($('egoRecheck'), async () => {
   const result = await api('/api/ego/check', {});
