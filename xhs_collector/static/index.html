@@ -247,6 +247,13 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
   <div><strong>程序已退出</strong><p>采集和控制台都已停止。要再次使用，在运行本程序的电脑上双击启动脚本（Mac 为 start.command，Windows 为 start.bat），再刷新本页。</p></div>
 </section>
 
+<section id="staleBanner" class="banner err" hidden role="alert">
+  <div>
+    <strong>程序文件已更新，但后台运行的还是旧版本<span id="staleVersion"></span></strong>
+    <p>新增的设置保存不了，采集也不会用到。请点右上角「退出程序」，再双击启动脚本（Mac 为 start.command，Windows 为 start.bat）重新启动。</p>
+  </div>
+</section>
+
 <section id="egoBanner" class="banner err" hidden>
   <div>
     <strong>未检测到 ego lite，暂时无法开始采集</strong>
@@ -692,6 +699,11 @@ function render() {
   const d = ui.data;
   if (!d) return;
   $('version').textContent = 'v' + d.version;
+  // The server reads this page from disk on every load but its own code only at start: after an
+  // update, a console still running from before serves this page and drops settings it lacks.
+  const stale = Object.keys(readForm()).some((key) => !(key in d.settings));
+  $('staleBanner').hidden = !stale;
+  $('staleVersion').textContent = stale ? `（v${d.version}）` : '';
   $('lanUrl').textContent = d.lan_urls.length ? ` · 局域网访问 ${d.lan_urls.join(' 或 ')}` : '';
   renderEgo(d);
   renderDirty();
