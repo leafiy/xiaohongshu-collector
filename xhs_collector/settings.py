@@ -17,6 +17,9 @@ MAX_KEYWORDS = 100
 REST_AFTER = (100, 500)     # notes per batch
 REST_HOURS = (1, 10)
 RECOMMENDED_REST = (500, 5)
+# Excluding creators (达人): authors with at least this many followers.
+CREATOR_FOLLOWERS = (1, 100_000_000)
+DEFAULT_CREATOR_FOLLOWERS = 10_000
 
 
 class SettingsError(ValueError):
@@ -28,6 +31,10 @@ def defaults():
     return {
         'keywords': [],
         'dedupe': True,
+        'exclude_creators': False,
+        'creator_followers': DEFAULT_CREATOR_FOLLOWERS,
+        'exclude_enterprise': False,
+        'exclude_official': False,
         'interval_seconds': SAFE_INTERVAL,
         'max_notes': 0,
         'duration_minutes': 0,
@@ -139,6 +146,10 @@ def validate(data, base=None):
     return {
         'keywords': parse_keywords(merged['keywords']),
         'dedupe': _flag(merged['dedupe'], '去重'),
+        'exclude_creators': _flag(merged['exclude_creators'], '排除达人'),
+        'creator_followers': _integer(merged['creator_followers'], *CREATOR_FOLLOWERS, '达人粉丝数'),
+        'exclude_enterprise': _flag(merged['exclude_enterprise'], '排除企业号'),
+        'exclude_official': _flag(merged['exclude_official'], '排除官方认证号'),
         'interval_seconds': _integer(merged['interval_seconds'], MIN_INTERVAL, 3600, '采集间隔（秒）'),
         'max_notes': _integer(merged['max_notes'], 0, 1000000, '采集数量上限'),
         'duration_minutes': _integer(merged['duration_minutes'], 0, 7 * 24 * 60, '运行时长（分钟）'),

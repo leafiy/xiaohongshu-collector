@@ -270,6 +270,24 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <input id="dedupe" data-setting type="checkbox">
         <span><b>去重</b><small>跳过以前采过的笔记。关闭后会重新采集，并用最新数据覆盖原记录</small></span>
       </label>
+      <div class="divider"></div>
+      <label class="check">
+        <input id="exclude_creators" data-setting type="checkbox">
+        <span><b>排除达人</b><small>不采粉丝多的作者发的笔记</small></span>
+      </label>
+      <div id="creatorBox" class="sub">
+        <div class="inline">粉丝 <input id="creator_followers" data-setting type="number" min="1" max="100000000" step="1000" inputmode="numeric" style="width:120px"> 及以上算达人</div>
+        <span id="creatorRate" class="hint"></span>
+      </div>
+      <label class="check">
+        <input id="exclude_enterprise" data-setting type="checkbox">
+        <span><b>排除企业号</b><small>名字后带蓝色认证标的企业、机构账号</small></span>
+      </label>
+      <label class="check">
+        <input id="exclude_official" data-setting type="checkbox">
+        <span><b>排除官方认证号</b><small>名字后带红色认证标的个人认证账号</small></span>
+      </label>
+      <p id="screenHint" class="hint" hidden>搜索结果里看不到粉丝数和认证标，所以每位新作者会先打开一次主页确认（结果保留 7 天）。被排除的笔记越多，采到同样数量花的时间越长</p>
     </section>
 
     <section class="card">
@@ -550,6 +568,10 @@ function readForm() {
   return {
     keywords: $('keywords').value,
     dedupe: $('dedupe').checked,
+    exclude_creators: $('exclude_creators').checked,
+    creator_followers: number('creator_followers'),
+    exclude_enterprise: $('exclude_enterprise').checked,
+    exclude_official: $('exclude_official').checked,
     interval_seconds: number('interval'),
     max_notes: number('max_notes'),
     duration_minutes: number('duration'),
@@ -571,6 +593,10 @@ function readForm() {
 function fillForm(s) {
   $('keywords').value = s.keywords.join('\n');
   $('dedupe').checked = s.dedupe;
+  $('exclude_creators').checked = s.exclude_creators;
+  $('creator_followers').value = s.creator_followers;
+  $('exclude_enterprise').checked = s.exclude_enterprise;
+  $('exclude_official').checked = s.exclude_official;
   $('interval').value = s.interval_seconds;
   $('max_notes').value = s.max_notes;
   $('duration').value = s.duration_minutes;
@@ -604,6 +630,10 @@ function syncForm() {
     : storage === 'sqlite' ? '生成 notes.sqlite3，每条笔记以完整 JSON 保存' : 'MongoDB 模式下这里只用于存放图片（未单独设置图片位置时）';
   $('imageBox').hidden = !$('download_images').checked;
   $('commentBox').hidden = !$('comments').checked;
+  $('creatorBox').hidden = !$('exclude_creators').checked;
+  $('screenHint').hidden = !['exclude_creators', 'exclude_enterprise', 'exclude_official'].some((id) => $(id).checked);
+  const fans = number('creator_followers');
+  $('creatorRate').textContent = fans && fans >= 10000 ? `即 ${+(fans / 10000).toFixed(2)} 万` : '';
   $('image_dir').placeholder = '默认：' + joinPath($('data_dir').value.trim(), 'images');
   const interval = $('interval').valueAsNumber;
   const safe = ui.data ? ui.data.limits.safe_interval : 60;
@@ -728,6 +758,7 @@ function renderRun(d) {
     run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
     run.batch_cap ? `账号本批 ${run.batch}/${run.batch_cap}` : '',
     `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
+    run.excluded ? `排除 ${run.excluded}` : '',
     run.updated ? `覆盖旧记录 ${run.updated}` : '',
     run.duplicates ? `重复 ${run.duplicates}` : '',
     run.storage ? `保存到 ${run.storage}` : '',

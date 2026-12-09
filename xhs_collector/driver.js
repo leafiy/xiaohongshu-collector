@@ -90,10 +90,19 @@ async function searchNotes() {
   while (true) {
     await delay(1000);
     await gate(search);
+    // Each card also links to its author's profile; the collector screens authors with it.
     const hits = await search.evaluate(() =>
-      [...document.querySelectorAll("section.note-item a.cover")]
-        .map((a) => ({ id: a.pathname.split("/").pop(), url: a.href }))
-        .filter((x) => /^[0-9a-f]{24}$/.test(x.id)));
+      [...document.querySelectorAll("section.note-item")].map((card) => {
+        const cover = card.querySelector("a.cover");
+        const author = card.querySelector('a.author[href*="/user/profile/"]') || card.querySelector('a[href*="/user/profile/"]');
+        return {
+          id: cover ? cover.pathname.split("/").pop() : "",
+          url: cover ? cover.href : "",
+          user_id: author ? author.pathname.split("/").pop() : "",
+          profile: author ? author.href : "",
+          author: author?.querySelector(".name")?.innerText.trim() || "",
+        };
+      }).filter((x) => /^[0-9a-f]{24}$/.test(x.id)));
     if (hits.length) return hits;
     const empty = await search.evaluate(() => /暂无搜索结果|没有找到相关笔记/.test(document.body.innerText));
     if (empty) return [];
@@ -227,8 +236,19 @@ async function readAuthor() {
     const root = document.querySelector(".user-info");
     if (!root) return null;
     const text = (selector) => root.querySelector(selector)?.innerText.trim() || "";
+    // A verified account has a badge after its name: the blue "company" icon for enterprises and
+    // organisations, the red "famous" one for officially verified people. The page state has the
+    // same as verifyInfo.redOfficialVerifyType: 1 red, 2 blue.
+    const badge = root.querySelector(".verify-icon");
+    const use = badge?.querySelector("use");
+    const icon = (use?.getAttribute("href") || use?.getAttribute("xlink:href") || "").split("#").pop();
+    const data = window.__INITIAL_STATE__?.user?.userPageData;
+    const type = Number((data?.value ?? data)?.verifyInfo?.redOfficialVerifyType) || 0;
+    const verified = { company: "enterprise", famous: "official" }[icon]
+      || (type === 1 ? "official" : type > 1 ? "enterprise" : badge ? "unknown" : "");
     return {
       user_id: location.pathname.split("/").pop(),
+      verified,
       url: location.origin + location.pathname,
       nickname: text(".user-name"),
       red_id: text(".user-redId").replace(/^小红书号[：:]\s*/, ""),

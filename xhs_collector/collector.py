@@ -2,6 +2,8 @@
 
 Flow: for each keyword, search, then open the unseen notes one at a time, spaced by the
 configured interval; scroll for more results until a few screens bring nothing new.
+With author screening on (authors.py), an author not screened before has their profile page
+opened first, in their note's turn; notes by excluded authors are not opened or saved.
 A run opens each note at most once. With `dedupe` off, notes saved by earlier runs are
 collected again and their saved record is replaced. With `account_rest` on, a full batch
 (see rest.py) pauses the run for hours; it then searches the keyword again from the top.
@@ -15,7 +17,7 @@ import time
 import traceback
 import uuid
 
-from . import media, rest
+from . import authors, media, rest
 from .ego import COLLECT_SPACE, Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .settings import SAFE_INTERVAL, image_folder
 from .storage import UPDATED, StorageError, open_store
@@ -23,6 +25,8 @@ from .system import keep_awake
 
 NOTE_URL = 'https://www.xiaohongshu.com/explore/'
 NOTE_ID = re.compile(r'[0-9a-f]{24}')
+USER_ID = re.compile(r'[0-9a-f]{24}')
+PROFILE_URL = 'https://www.xiaohongshu.com/user/profile/'
 REPEAT_WAIT = 600     # repeat mode: pause before searching all keywords again
 MAX_SCREENS = 60      # search result screens loaded per keyword
 STALE_SCREENS = 3     # consecutive screens without a new note that end a keyword
@@ -41,6 +45,14 @@ class Finished(Exception):
 
 class Abort(Exception):
     """The run cannot go on. The message says why."""
+
+
+class Excluded(Exception):
+    """The note's author is screened out (see authors.py)."""
+
+    def __init__(self, why, uid, name):
+        super().__init__(why)
+        self.why, self.uid, self.name = why, uid, name
 
 
 def utc_now():
@@ -77,6 +89,8 @@ class Collector(threading.Thread):
         self.seen = set()
         self.authors = {}
         self.avatars = {}
+        self.screening = authors.active(settings)
+        self.author_cache = authors.AuthorCache() if self.screening else None
         self.failures = 0
         self.next_at = 0.0
         started = time.time()
@@ -88,7 +102,7 @@ class Collector(threading.Thread):
             'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
             'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
             'keyword_total': len(settings['keywords']), 'keywords': list(settings['keywords']),
-            'saved': 0, 'updated': 0, 'attempted': 0, 'skipped': 0, 'duplicates': 0, 'failed': 0,
+            'saved': 0, 'updated': 0, 'attempted': 0, 'skipped': 0, 'excluded': 0, 'duplicates': 0, 'failed': 0,
             'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
             'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
@@ -186,6 +200,9 @@ class Collector(threading.Thread):
             self.log(f'采集间隔 {s["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控', 'warn')
         if not s['dedupe']:
             self.log('去重已关闭：以前采过的笔记也会重新采集，并用最新数据覆盖原记录')
+        if self.screening:
+            self.log(f'排除{authors.describe(s)}的笔记。每位新作者先打开一次主页确认，结果保留 '
+                     f'{authors.KEEP_SECONDS // 86400} 天')
         batch = rest.status(s)
         if batch['cap']:
             self.log(f'分批休息：每采集 {batch["cap"]} 条休息 {batch["hours"]} 小时，不受采集间隔影响。'
@@ -254,12 +271,16 @@ class Collector(threading.Thread):
     # ------------------------------------------------------------ search
 
     def _keyword(self, keyword):
-        navigate, previous, stale, screens = True, None, 0, 0
+        navigate, previous, stale, screens, idle = True, None, 0, 0, False
         while screens < MAX_SCREENS:
             self._check()
             if self._rest_if_due():
                 # Result links from hours ago may have expired: start the keyword over.
-                navigate, previous, stale, screens = True, None, 0, 0
+                navigate, previous, stale, screens, idle = True, None, 0, 0, False
+            if idle:
+                # Every new note on the last screen was left out without opening a page (their
+                # authors were screened before): load more results at the collecting pace.
+                self._pace()
             screens += 1
             self._set(phase='searching', current=None, next_at=None,
                       message=f'正在搜索「{keyword}」' if navigate else f'正在加载「{keyword}」的更多结果')
@@ -278,13 +299,19 @@ class Collector(threading.Thread):
             signature = tuple(hit['id'] for hit in hits)
             stale = stale + 1 if not fresh or signature == previous else 0
             previous = signature
+            paced = False
             for hit in fresh:
                 if hit['id'] in self.seen:
                     continue
                 if self._rest_due():
                     break  # the account rests at the top of the loop, then searches again
+                if self._skip(hit, load=False):
+                    continue
                 self._pace()
-                self._note(hit, keyword)
+                paced = True
+                if not self._skip(hit, load=True):
+                    self._note(hit, keyword)
+            idle = bool(fresh) and not paced
             if stale >= STALE_SCREENS:
                 self.log(f'「{keyword}」暂时没有更多新笔记')
                 return
@@ -301,8 +328,17 @@ class Collector(threading.Thread):
         self.failures = 0
         if not isinstance(hits, list):
             return []
-        return [hit for hit in hits if isinstance(hit, dict) and isinstance(hit.get('id'), str)
+        hits = [hit for hit in hits if isinstance(hit, dict) and isinstance(hit.get('id'), str)
                 and NOTE_ID.fullmatch(hit['id']) and isinstance(hit.get('url'), str)]
+        for hit in hits:
+            # The card's author, for screening; without it the author is judged once the note is open.
+            uid, profile = hit.get('user_id'), hit.get('profile')
+            if not (isinstance(uid, str) and USER_ID.fullmatch(uid)
+                    and isinstance(profile, str) and profile.startswith(PROFILE_URL + uid)):
+                hit['user_id'] = hit['profile'] = ''
+            if not isinstance(hit.get('author'), str):
+                hit['author'] = ''
+        return hits
 
     def _fresh(self, hits):
         unseen = {hit['id'] for hit in hits} - self.seen
@@ -326,6 +362,63 @@ class Collector(threading.Thread):
         self.next_at = time.time() + self.settings['interval_seconds'] * random.uniform(0.85, 1.15)
         self._set(next_at=None)
 
+    # ------------------------------------------------------------ author screening
+
+    def _skip(self, hit, load):
+        """Whether to leave out a search hit for its author (see authors.py).
+
+        Without `load` only authors screened before are judged. With it, an unknown author's
+        profile page is opened; the caller has waited out the interval, and a note left out
+        after that counts toward the account's batch in its place.
+        """
+        uid = hit.get('user_id')
+        if not self.screening or not uid:
+            return False  # judged once the note is open, see _collect
+        if load:
+            self._set(phase='collecting', current=None, message='正在查看作者主页，确认是否需要排除')
+        why = self._judge(uid, hit.get('profile'), load)
+        if why == '' or (why is None and not load):
+            return False
+        self.seen.add(hit['id'])
+        if load:
+            self._set(batch=rest.record(self.settings))
+        self._left_out(hit['id'], uid, hit.get('author') or uid, why)
+        return True
+
+    def _judge(self, uid, profile, load):
+        """Why to leave out notes by this author: '企业号', '官方认证号', '达人', or '' to collect them.
+
+        None when that is unknown: the author was not screened before and `load` is unset, or
+        their profile page could not be read.
+        """
+        known = self.author_cache.get(uid)
+        if known is not None:
+            return authors.reason(self.settings, known)
+        if not load or not profile:
+            return None
+        self._step(step='查看作者主页')
+        try:
+            page = self.browser.call('author', 60, url=profile)
+        except BrowserError as exc:
+            self._failed(f'作者主页读取失败：{exc}')
+            return None
+        if not isinstance(page, dict) or page.get('user_id') != uid:
+            self._failed('作者主页读取失败：页面上没有找到作者信息')
+            return None
+        self.failures = 0
+        self.authors[uid] = page  # 采集作者主页信息 uses it too
+        return authors.reason(self.settings, self.author_cache.put(uid, page))
+
+    def _left_out(self, note_id, uid, name, why):
+        if why is None:
+            self._bump('skipped')
+            self.log(f'笔记 {note_id} 先跳过：没能确认作者「{name}」是否需要排除，以后采集时会再试', 'warn')
+            return
+        self._bump('excluded')
+        followers = (self.author_cache.get(uid) or {}).get('followers')
+        fans = f'（粉丝 {authors.follower_text(followers)}）' if why == '达人' and followers is not None else ''
+        self.log(f'跳过{why}「{name}」{fans}的笔记')
+
     # ------------------------------------------------------------ one note
 
     def _note(self, hit, keyword):
@@ -345,6 +438,9 @@ class Collector(threading.Thread):
             except NoteUnavailable:
                 self._bump('skipped')
                 self.log(f'笔记 {note_id} 无法打开（可能已删除或不可见），跳过', 'warn')
+                return
+            except Excluded as exc:
+                self._left_out(note_id, exc.uid, exc.name, exc.why)
                 return
             except BrowserError as exc:
                 self._bump('failed')
@@ -376,6 +472,12 @@ class Collector(threading.Thread):
         if not isinstance(doc, dict):
             raise BrowserError('笔记内容读取失败')
         profile = doc.pop('profile_link', None)
+        uid = doc.get('user_id')
+        if self.screening and not hit.get('user_id') and uid:
+            # The search card showed no author: judge them now that the note is open.
+            why = self._judge(uid, profile, load=True)
+            if why != '':
+                raise Excluded(why, uid, doc.get('author') or uid)
         doc['images'] = [image for image in doc.get('images') or [] if isinstance(image, dict)]
         title = doc.get('title') or (doc.get('desc') or '')[:60]
         cover = doc['images'][0].get('url') or '' if doc['images'] else ''
