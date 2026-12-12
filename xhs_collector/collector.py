@@ -1,12 +1,16 @@
-"""One collection run in a background thread, with live progress for the console.
+"""One collection run of one platform in a background thread, with live progress for the console.
 
-Flow: for each keyword, search, then open the unseen notes one at a time, spaced by the
-configured interval; scroll for more results until a few screens bring nothing new.
+Flow (Xiaohongshu, Instagram): for each keyword, search, then open the unseen posts one at a
+time, spaced by the configured interval; scroll for more results until a few screens bring
+nothing new. Card mode (Weibo, see Platform.card_mode): for each keyword, read result page after
+result page, spaced by the interval, and save the posts straight from each page.
 With author screening on (authors.py), an author not screened before has their profile page
-opened first, in their note's turn; notes by excluded authors are not opened or saved.
-A run opens each note at most once. With `dedupe` off, notes saved by earlier runs are
+opened first, in their post's turn, unless the result card or the post itself shows enough
+(Platform.hint_covers); posts by excluded authors are not opened or saved.
+A run opens each post at most once. With `dedupe` off, posts saved by earlier runs are
 collected again and their saved record is replaced. With `account_rest` on, a full batch
 (see rest.py) pauses the run for hours; it then searches the keyword again from the top.
+Each platform runs in a collector of its own; several may run at the same time.
 """
 import copy
 import datetime as dt
@@ -17,19 +21,15 @@ import time
 import traceback
 import uuid
 
-from . import authors, media, rest
-from .ego import COLLECT_SPACE, Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
-from .settings import SAFE_INTERVAL, image_folder
+from . import authors, media, platforms, rest
+from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
+from .platforms.base import minutes_text
+from .settings import image_folder
 from .storage import UPDATED, StorageError, open_store
 from .system import keep_awake
 
-NOTE_URL = 'https://www.xiaohongshu.com/explore/'
-NOTE_ID = re.compile(r'[0-9a-f]{24}')
-USER_ID = re.compile(r'[0-9a-f]{24}')
-PROFILE_URL = 'https://www.xiaohongshu.com/user/profile/'
 REPEAT_WAIT = 600     # repeat mode: pause before searching all keywords again
-MAX_SCREENS = 60      # search result screens loaded per keyword
-STALE_SCREENS = 3     # consecutive screens without a new note that end a keyword
+STALE_SCREENS = 3     # consecutive screens (or pages) without a new post that end a keyword
 GIVE_UP_AFTER = 3     # consecutive browser failures that end the run
 RECENT_SIZE = 12
 LOG_SIZE = 200
@@ -48,7 +48,7 @@ class Abort(Exception):
 
 
 class Excluded(Exception):
-    """The note's author is screened out (see authors.py)."""
+    """The post's author is screened out (see authors.py)."""
 
     def __init__(self, why, uid, name):
         super().__init__(why)
@@ -77,7 +77,9 @@ def when(timestamp):
 
 class Collector(threading.Thread):
     def __init__(self, settings, origin='manual', echo=True, takeover=None):
-        super().__init__(name='xhs-collector', daemon=True)
+        """`settings` is one platform's run settings (see settings.run_settings)."""
+        self.platform = platforms.get(settings['platform'])
+        super().__init__(name=f'{self.platform.key}-collector', daemon=True)
         self.settings = settings
         self.takeover = takeover  # see Browser: resume / claim the ego lite task space on the first call
         self.echo = echo
@@ -90,7 +92,8 @@ class Collector(threading.Thread):
         self.authors = {}
         self.avatars = {}
         self.screening = authors.active(settings)
-        self.author_cache = authors.AuthorCache() if self.screening else None
+        self.wanted = authors.wanted(settings)
+        self.author_cache = authors.AuthorCache(self.platform.key) if self.screening else None
         self.failures = 0
         self.next_at = 0.0
         started = time.time()
@@ -99,11 +102,12 @@ class Collector(threading.Thread):
         self.image_root = image_folder(settings) if settings['download_images'] else None
         batch = rest.status(settings)
         self.state = {
+            'platform': self.platform.key,
             'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
             'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
             'keyword_total': len(settings['keywords']), 'keywords': list(settings['keywords']),
             'saved': 0, 'updated': 0, 'attempted': 0, 'skipped': 0, 'excluded': 0, 'duplicates': 0, 'failed': 0,
-            'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
+            'pages': 0, 'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
             'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
             'batch': batch['count'], 'batch_cap': batch['cap'],
@@ -134,14 +138,14 @@ class Collector(threading.Thread):
             self.state['log'].append({'t': time.time(), 'level': level, 'text': text})
             del self.state['log'][:-LOG_SIZE]
         if self.echo:
-            print(time.strftime('%H:%M:%S'), text, flush=True)
+            print(time.strftime('%H:%M:%S'), f'[{self.platform.name}]', text, flush=True)
 
-    def cover_file(self, note_id):
-        """(cover image path, image folder) for a note shown in the console, or (None, None)."""
+    def cover_file(self, post_id):
+        """(cover image path, image folder) for a post shown in the console, or (None, None)."""
         with self.lock:
             items = [self.state['current']] if self.state['current'] else []
             for item in items + self.state['recent']:
-                if item.get('note_id') == note_id and item.get('cover_file'):
+                if item.get('id') == post_id and item.get('cover_file'):
                     return item['cover_file'], self.image_root
         return None, None
 
@@ -150,6 +154,10 @@ class Collector(threading.Thread):
         browser = self.browser
         if browser is not None:
             browser.cancel()
+
+    def _batch_text(self, count):
+        """`本批已采 120 条` or `本批已读 30 页`."""
+        return f'本批已{self.platform.batch_word} {count} {self.platform.unit}'
 
     # ------------------------------------------------------------ run
 
@@ -167,7 +175,8 @@ class Collector(threading.Thread):
             # Leave the page to the user in ego lite: they can verify or look around there, and the
             # next start in the console takes the space back without asking.
             if isinstance(exc, (Abort, Blocked)) and self.browser is not None and self.browser.hand_off():
-                result += f'已把 ego lite 中的「{COLLECT_SPACE}」交给你，可直接在其中处理；处理好后点「开始采集」继续。'
+                result += (f'已把 ego lite 中的「{self.platform.collect_space}」交给你，可直接在其中处理；'
+                           '处理好后点「开始采集」继续。')
         except Exception as exc:  # keep the console alive and show the cause
             traceback.print_exc()
             result, level = '意外错误：' + short_error(exc), 'error'
@@ -183,8 +192,8 @@ class Collector(threading.Thread):
                               result_level=level, current=None, next_at=None, ended_at=time.time())
 
     def _run(self):
-        s = self.settings
-        self.browser = Browser(self.stop_event, self.takeover)
+        s, p = self.settings, self.platform
+        self.browser = Browser(self.stop_event, self.takeover, p)
         self._check()
         self._set(message='正在打开数据存储…')
         self.store = open_store(s)
@@ -195,27 +204,33 @@ class Collector(threading.Thread):
                 self.image_root.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
                 raise StorageError(f'无法创建图片文件夹 {self.image_root}：{exc.strerror or exc}') from None
-            self.log(f'图片保存到：{self.image_root}')
-        if s['interval_seconds'] < SAFE_INTERVAL:
-            self.log(f'采集间隔 {s["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控', 'warn')
+            self.log(f'{"图片和视频" if p.key != "xhs" else "图片"}保存到：{self.image_root}')
+        if s['interval_seconds'] < p.safe_interval:
+            self.log(p.say(f'采集间隔 {s["interval_seconds"]} 秒，低于 {minutes_text(p.safe_interval)}，'
+                           f'可能触发{p.name}风控'), 'warn')
+        if p.card_mode:
+            self.log(f'{p.name}直接从搜索结果页保存，不逐条打开：采集间隔和分批休息都按读取的页数计算'
+                     '（每页约 20 条）')
         if not s['dedupe']:
-            self.log('去重已关闭：以前采过的笔记也会重新采集，并用最新数据覆盖原记录')
+            self.log(f'去重已关闭：以前采过的{p.item}也会重新采集，并用最新数据覆盖原记录')
         if self.screening:
-            self.log(f'排除{authors.describe(s)}的笔记。每位新作者先打开一次主页确认，结果保留 '
-                     f'{authors.KEEP_SECONDS // 86400} 天')
+            self.log(f'排除{authors.describe(s, p)}的{p.item}。{p.screen_note(s)}')
         batch = rest.status(s)
         if batch['cap']:
-            self.log(f'分批休息：每采集 {batch["cap"]} 条休息 {batch["hours"]} 小时，不受采集间隔影响。'
-                     f'当前账号本批已采 {batch["count"]} 条')
+            self.log(f'分批休息：每{p.batch_verb} {batch["cap"]} {p.unit}休息 {batch["hours"]} 小时，'
+                     f'不受采集间隔影响。当前账号{self._batch_text(batch["count"])}')
         else:
             self.log('分批休息已关闭：账号会一直连续采集，长时间运行更容易触发风控', 'warn')
         while True:
             for index, keyword in enumerate(s['keywords'], 1):
                 self._set(keyword=keyword, keyword_index=index)
-                self._keyword(keyword)
+                if p.card_mode:
+                    self._keyword_cards(keyword)
+                else:
+                    self._keyword(keyword)
             if not s['repeat']:
                 raise Finished('全部关键词已采集完毕')
-            self.log(f'本轮关键词已采完，{REPEAT_WAIT // 60} 分钟后重新搜索新笔记')
+            self.log(f'本轮关键词已采完，{REPEAT_WAIT // 60} 分钟后重新搜索新{p.item}')
             self._set(phase='waiting', current=None, next_at=time.time() + REPEAT_WAIT,
                       message='等待下一轮搜索')
             self._sleep(REPEAT_WAIT)
@@ -250,10 +265,10 @@ class Collector(threading.Thread):
         until = batch['until']
         if until is None:
             return False
-        self.log(f'当前账号本批已采 {batch["count"]} 条，按设置休息 {batch["hours"]} 小时，'
-                 f'{when(until)} 后自动继续')
+        text = self._batch_text(batch['count'])
+        self.log(f'当前账号{text}，按设置休息 {batch["hours"]} 小时，{when(until)} 后自动继续')
         self._set(phase='resting', current=None, next_at=until, batch=batch['count'],
-                  message=f'本批已采 {batch["count"]} 条，账号休息到 {when(until)}')
+                  message=f'{text}，账号休息到 {when(until)}')
         # Wall-clock time, not _sleep's monotonic clock: on macOS that stops while the computer sleeps.
         while time.time() < until:
             self._sleep(min(until - time.time(), 60))
@@ -265,20 +280,25 @@ class Collector(threading.Thread):
         self.failures += 1
         if self.failures >= GIVE_UP_AFTER:
             raise Abort(f'连续 {self.failures} 次出错，已停止。最后一次：{message}。'
-                        '请在 ego lite 中检查小红书页面是否正常。')
+                        + self.platform.say(f'请在 ego lite 中检查{self.platform.name}页面是否正常。'))
         self.log(message, 'warn')
+
+    def _count_page(self):
+        """Count one page the account opens toward its batch (see rest.py)."""
+        self._set(batch=rest.record(self.settings))
 
     # ------------------------------------------------------------ search
 
     def _keyword(self, keyword):
+        p = self.platform
         navigate, previous, stale, screens, idle = True, None, 0, 0, False
-        while screens < MAX_SCREENS:
+        while screens < p.max_screens:
             self._check()
             if self._rest_if_due():
                 # Result links from hours ago may have expired: start the keyword over.
                 navigate, previous, stale, screens, idle = True, None, 0, 0, False
             if idle:
-                # Every new note on the last screen was left out without opening a page (their
+                # Every new post on the last screen was left out without opening a page (their
                 # authors were screened before): load more results at the collecting pace.
                 self._pace()
             screens += 1
@@ -313,32 +333,23 @@ class Collector(threading.Thread):
                     self._note(hit, keyword)
             idle = bool(fresh) and not paced
             if stale >= STALE_SCREENS:
-                self.log(f'「{keyword}」暂时没有更多新笔记')
+                self.log(f'「{keyword}」暂时没有更多新{p.item}')
                 return
-        self.log(f'「{keyword}」已加载 {MAX_SCREENS} 屏结果，换下一个关键词')
+        self.log(f'「{keyword}」已加载 {p.max_screens} 屏结果，换下一个关键词')
 
     def _search(self, keyword, navigate):
         try:
             hits = self.browser.call('search', 90, kw=keyword, navigate=navigate, scroll=not navigate)
         except BrowserError as exc:
-            self._failed(f'搜索「{keyword}」出错：{exc}')
-            self._set(phase='waiting', next_at=time.time() + 30, message='搜索出错，30 秒后重试')
-            self._sleep(30)
+            self._search_failed(keyword, exc)
             return None
         self.failures = 0
-        if not isinstance(hits, list):
-            return []
-        hits = [hit for hit in hits if isinstance(hit, dict) and isinstance(hit.get('id'), str)
-                and NOTE_ID.fullmatch(hit['id']) and isinstance(hit.get('url'), str)]
-        for hit in hits:
-            # The card's author, for screening; without it the author is judged once the note is open.
-            uid, profile = hit.get('user_id'), hit.get('profile')
-            if not (isinstance(uid, str) and USER_ID.fullmatch(uid)
-                    and isinstance(profile, str) and profile.startswith(PROFILE_URL + uid)):
-                hit['user_id'] = hit['profile'] = ''
-            if not isinstance(hit.get('author'), str):
-                hit['author'] = ''
-        return hits
+        return self.platform.clean_hits(hits) if isinstance(hits, list) else []
+
+    def _search_failed(self, keyword, exc):
+        self._failed(f'搜索「{keyword}」出错：{exc}')
+        self._set(phase='waiting', next_at=time.time() + 30, message='搜索出错，30 秒后重试')
+        self._sleep(30)
 
     def _fresh(self, hits):
         unseen = {hit['id'] for hit in hits} - self.seen
@@ -352,15 +363,113 @@ class Collector(threading.Thread):
         return fresh
 
     def _pace(self):
-        """Wait out the interval since the previous note started, with ±15% jitter."""
+        """Wait out the interval since the previous post (or page) started, with ±15% jitter."""
         wait = self.next_at - time.time()
         if wait > 0:
             self._set(phase='waiting', current=None, next_at=self.next_at,
-                      message=f'按采集间隔等待，约 {int(wait + 0.5)} 秒后采集下一条')
+                      message=f'按采集间隔等待，约 {int(wait + 0.5)} 秒后{self.platform.next_text}')
             self._sleep(wait)
         self._check()
         self.next_at = time.time() + self.settings['interval_seconds'] * random.uniform(0.85, 1.15)
         self._set(next_at=None)
+
+    # ------------------------------------------------------------ card mode (Weibo)
+
+    def _keyword_cards(self, keyword):
+        """Read the keyword's result pages one by one and save the posts they show."""
+        p = self.platform
+        number, stale = 1, 0
+        while number <= p.max_screens:
+            self._check()
+            if self._rest_if_due():
+                number, stale = 1, 0   # hours later the first pages have changed: start over
+            self._pace()
+            self._set(phase='searching', current=None, next_at=None,
+                      message=f'正在读取「{keyword}」第 {number} 页搜索结果')
+            page = self._search_page(keyword, number)
+            if page is None:  # the page failed to load; try it again
+                continue
+            hits, last = page
+            fresh = self._fresh(hits)
+            if number == 1:
+                if not hits:
+                    self.log(f'「{keyword}」没有搜索结果，跳过', 'warn')
+                    return
+                self.log(f'「{keyword}」：第 1 页 {len(hits)} 条，其中 {len(fresh)} 条'
+                         + ('未采集' if self.settings['dedupe'] else '本次待采集（去重已关闭）'))
+            stale = 0 if fresh else stale + 1
+            for hit in fresh:
+                self._check()
+                self._card(hit, keyword)
+            if last or not hits:
+                self.log(f'「{keyword}」的搜索结果已读完（共 {number} 页）')
+                return
+            if stale >= STALE_SCREENS:
+                self.log(f'「{keyword}」连续 {stale} 页没有新{p.item}，换下一个关键词')
+                return
+            number += 1
+        self.log(f'「{keyword}」已读完 {p.max_screens} 页结果（{p.name}最多显示这么多），换下一个关键词')
+
+    def _search_page(self, keyword, number):
+        """(hits, whether this is the last page), or None if the page failed to load."""
+        try:
+            page = self.browser.call('search', 90, kw=keyword, page=number)
+        except BrowserError as exc:
+            self._search_failed(keyword, exc)
+            return None
+        self.failures = 0
+        self._count_page()
+        self._bump('pages')
+        if not isinstance(page, dict):
+            return [], True
+        posts = page.get('posts')
+        return self.platform.clean_hits(posts if isinstance(posts, list) else []), bool(page.get('last'))
+
+    def _card(self, hit, keyword):
+        """Save one post from a result page, unless its author is screened out."""
+        post_id = hit['id']
+        if post_id in self.seen:
+            return
+        if self.screening and self._card_excluded(hit):
+            return
+        self.seen.add(post_id)
+        overwrite = not self.settings['dedupe']
+        with self.store.claim(post_id, self.run_id, overwrite=overwrite) as acquired:
+            if not acquired:
+                return
+            self._bump('attempted')
+            doc = self.platform.card_doc(hit)
+            cover = doc['images'][0]['url'] if doc['images'] else ''
+            self._set(phase='collecting', message=f'正在保存{self.platform.item}', current={
+                'id': post_id, 'url': doc['url'], 'title': self.platform.doc_title(doc) or '（无文字）',
+                'author': doc.get('author') or '', 'type': doc.get('type') or '', 'cover_url': cover,
+                'cover_file': '', 'step': '整理内容'})
+            if self.image_root:
+                self._download(doc)
+            doc.update(search_keyword=keyword, collected_at=utc_now(), collector='xhs-collector',
+                       collection_run=self.run_id)
+            self._step(step='保存')
+            outcome = self.store.save(doc, overwrite=overwrite)
+        self._saved(doc, outcome)
+
+    def _card_excluded(self, hit):
+        """Whether to leave out a result card's post for its author. The card's badge decides
+        by itself when it covers the switches that are on; otherwise the author's profile page
+        is opened once, at the collecting pace, and counts toward the account's batch."""
+        uid, profile = hit['user_id'], hit['profile']
+        hint = {'verified': hit['verified']}
+        why = self._judge(uid, profile, load=False, hint=hint)
+        if why is None and uid and profile:
+            self._rest_if_due()
+            self._pace()
+            self._set(phase='collecting', current=None, message='正在查看作者主页，确认是否需要排除')
+            why = self._judge(uid, profile, load=True, hint=hint)
+            self._count_page()
+        if why == '':
+            return False
+        self.seen.add(hit['id'])
+        self._left_out(hit['id'], uid, hit['author'] or uid, why)
+        return True
 
     # ------------------------------------------------------------ author screening
 
@@ -368,12 +477,12 @@ class Collector(threading.Thread):
         """Whether to leave out a search hit for its author (see authors.py).
 
         Without `load` only authors screened before are judged. With it, an unknown author's
-        profile page is opened; the caller has waited out the interval, and a note left out
+        profile page is opened; the caller has waited out the interval, and a post left out
         after that counts toward the account's batch in its place.
         """
         uid = hit.get('user_id')
         if not self.screening or not uid:
-            return False  # judged once the note is open, see _collect
+            return False  # judged once the post is open, see _collect
         if load:
             self._set(phase='collecting', current=None, message='正在查看作者主页，确认是否需要排除')
         why = self._judge(uid, hit.get('profile'), load)
@@ -381,24 +490,35 @@ class Collector(threading.Thread):
             return False
         self.seen.add(hit['id'])
         if load:
-            self._set(batch=rest.record(self.settings))
+            self._count_page()
         self._left_out(hit['id'], uid, hit.get('author') or uid, why)
         return True
 
-    def _judge(self, uid, profile, load):
-        """Why to leave out notes by this author: '企业号', '官方认证号', '达人', or '' to collect them.
+    def _judge(self, uid, profile, load, hint=None):
+        """Why to leave out posts by this author (see authors.reason), or '' to collect them.
 
-        None when that is unknown: the author was not screened before and `load` is unset, or
-        their profile page could not be read.
+        `hint` holds what the result card or the open post shows about the author; when it
+        covers every switch that is on, the profile page is not needed. None when the answer is
+        unknown: the author was not screened before and `load` is unset, or their profile page
+        could not be read.
         """
-        known = self.author_cache.get(uid)
+        p = self.platform
+        if hint is not None:
+            why = authors.reason(self.settings, hint, p)
+            if why or self.wanted <= p.hint_covers:
+                return why
+        known = self.author_cache.get(uid) if uid else None
         if known is not None:
-            return authors.reason(self.settings, known)
-        if not load or not profile:
+            return authors.reason(self.settings, known, p)
+        if not load or not profile or not uid:
             return None
+        if p.profile_gap and self.state['current'] is not None:
+            # The post was opened just now: let a moment pass, as a person would, before the profile.
+            self._step(step='稍等后查看作者主页')
+            self._sleep(p.profile_gap * random.uniform(0.8, 1.4))
         self._step(step='查看作者主页')
         try:
-            page = self.browser.call('author', 60, url=profile)
+            page = self.browser.call('author', p.author_timeout, url=profile)
         except BrowserError as exc:
             self._failed(f'作者主页读取失败：{exc}')
             return None
@@ -407,21 +527,24 @@ class Collector(threading.Thread):
             return None
         self.failures = 0
         self.authors[uid] = page  # 采集作者主页信息 uses it too
-        return authors.reason(self.settings, self.author_cache.put(uid, page))
+        return authors.reason(self.settings, self.author_cache.put(uid, page), p)
 
-    def _left_out(self, note_id, uid, name, why):
+    def _left_out(self, post_id, uid, name, why):
+        item = self.platform.item
         if why is None:
             self._bump('skipped')
-            self.log(f'笔记 {note_id} 先跳过：没能确认作者「{name}」是否需要排除，以后采集时会再试', 'warn')
+            self.log(f'{item} {post_id} 先跳过：没能确认作者「{name}」是否需要排除，以后采集时会再试', 'warn')
             return
         self._bump('excluded')
-        followers = (self.author_cache.get(uid) or {}).get('followers')
-        fans = f'（粉丝 {authors.follower_text(followers)}）' if why == '达人' and followers is not None else ''
-        self.log(f'跳过{why}「{name}」{fans}的笔记')
+        followers = (self.author_cache.get(uid) or {}).get('followers') if uid else None
+        creator = why == self.platform.reasons['creator']
+        fans = f'（粉丝 {authors.follower_text(followers)}）' if creator and followers is not None else ''
+        self.log(f'跳过{why}「{name}」{fans}的{item}')
 
-    # ------------------------------------------------------------ one note
+    # ------------------------------------------------------------ one post
 
     def _note(self, hit, keyword):
+        p = self.platform
         note_id = hit['id']
         overwrite = not self.settings['dedupe']
         self.seen.add(note_id)
@@ -429,26 +552,30 @@ class Collector(threading.Thread):
             if not acquired:
                 return
             self._bump('attempted')
-            self._set(batch=rest.record(self.settings))
-            self._set(phase='collecting', message='正在采集笔记', current={
-                'note_id': note_id, 'url': NOTE_URL + note_id, 'title': '', 'author': '',
-                'type': '', 'cover_url': '', 'cover_file': '', 'step': '打开笔记'})
+            self._count_page()
+            self._set(phase='collecting', message=f'正在采集{p.item}', current={
+                'id': note_id, 'url': p.post_url(hit), 'title': '', 'author': '',
+                'type': '', 'cover_url': '', 'cover_file': '', 'step': f'打开{p.item}'})
             try:
                 doc = self._collect(hit, keyword)
             except NoteUnavailable:
                 self._bump('skipped')
-                self.log(f'笔记 {note_id} 无法打开（可能已删除或不可见），跳过', 'warn')
+                self.log(f'{p.item} {note_id} 无法打开（可能已删除或不可见），跳过', 'warn')
                 return
             except Excluded as exc:
                 self._left_out(note_id, exc.uid, exc.name, exc.why)
                 return
             except BrowserError as exc:
                 self._bump('failed')
-                self._failed(f'笔记 {note_id} 采集失败：{exc}')
+                self._failed(f'{p.item} {note_id} 采集失败：{exc}')
                 return
             self.failures = 0
             self._step(step='保存')
             outcome = self.store.save(doc, overwrite=overwrite)
+        self._saved(doc, outcome)
+
+    def _saved(self, doc, outcome):
+        """Count and show a post the store took (or found already saved)."""
         if outcome is None:
             self._bump('duplicates')
             return
@@ -456,40 +583,43 @@ class Collector(threading.Thread):
         with self.lock:
             item = dict(self.state['current'] or {}, step='已保存', at=time.time(), updated=updated,
                         images=sum(1 for image in doc['images'] if image.get('local_path')),
-                        image_total=len(doc['images']), comments=len(doc.get('comment_items') or []))
+                        image_total=len(doc['images']), comments=len(doc.get('comment_items') or []),
+                        videos=sum(1 for video in doc.get('videos') or [] if video.get('local_path')),
+                        video_total=len(doc.get('videos') or []))
             self.state['saved'] += 1
             self.state['updated'] += updated
             self.state['recent'].insert(0, item)
             del self.state['recent'][RECENT_SIZE:]
             saved = self.state['saved']
         self._set(total=self.store.count())
-        self.log(f'已保存第 {saved} 条{"（覆盖了以前的记录）" if updated else ""}：{item.get("title") or note_id}')
+        self.log(f'已保存第 {saved} 条{"（覆盖了以前的记录）" if updated else ""}：'
+                 f'{item.get("title") or doc[self.platform.id_field]}')
 
     def _collect(self, hit, keyword):
-        s = self.settings
+        s, p = self.settings, self.platform
         note_id = hit['id']
         doc = self.browser.call('note', 90, id=note_id, url=hit['url'])
         if not isinstance(doc, dict):
-            raise BrowserError('笔记内容读取失败')
+            raise BrowserError(f'{p.item}内容读取失败')
+        doc = p.finish_note(doc, hit)
         profile = doc.pop('profile_link', None)
         uid = doc.get('user_id')
         if self.screening and not hit.get('user_id') and uid:
-            # The search card showed no author: judge them now that the note is open.
-            why = self._judge(uid, profile, load=True)
+            # The search card showed no author: judge them now that the post is open.
+            why = self._judge(uid, profile, load=True, hint=p.note_hint(doc))
             if why != '':
                 raise Excluded(why, uid, doc.get('author') or uid)
         doc['images'] = [image for image in doc.get('images') or [] if isinstance(image, dict)]
-        title = doc.get('title') or (doc.get('desc') or '')[:60]
         cover = doc['images'][0].get('url') or '' if doc['images'] else ''
-        self._step(title=title or '（无标题）', author=doc.get('author') or '', type=doc.get('type') or '',
-                   cover_url=cover)
+        self._step(title=p.doc_title(doc) or '（无标题）', author=doc.get('author') or '',
+                   type=doc.get('type') or '', cover_url=cover)
         if s['comments']:
             self._comments(doc)
         if s['author_profile'] and profile:
             self._author(doc, profile)
         if self.image_root:
             self._download(doc)
-        doc.update(search_keyword=keyword, url=NOTE_URL + note_id, collected_at=utc_now(),
+        doc.update(search_keyword=keyword, url=p.post_url(hit), collected_at=utc_now(),
                    collector='xhs-collector', collection_run=self.run_id)
         return doc
 
@@ -516,7 +646,7 @@ class Collector(threading.Thread):
         if author is None:
             self._step(step='读取作者主页')
             try:
-                author = self.browser.call('author', 60, url=profile)
+                author = self.browser.call('author', self.platform.author_timeout, url=profile)
             except BrowserError as exc:
                 self.log(f'作者主页读取失败：{exc}', 'warn')
                 author = None
@@ -526,41 +656,52 @@ class Collector(threading.Thread):
 
     def _download(self, doc):
         root = self.image_root
-        folder = root / doc['note_id']
-        tasks = []  # (url, path without extension, dict to update, field)
+        folder = root / safe_name(doc[self.platform.id_field])
+        tasks = []  # (url, path without extension, dict to update, field, is a video)
         for index, image in enumerate(doc['images'], 1):
-            tasks.append((image.get('url'), folder / f'{index:02d}', image, 'local_path'))
+            tasks.append((image.get('url'), folder / f'{index:02d}', image, 'local_path', False))
+        for index, video in enumerate(doc.get('videos') or [], 1):
+            tasks.append((video.get('url'), folder / f'video{index:02d}', video, 'local_path', True))
         for item in doc.get('comment_items') or []:
             item['image_paths'] = []
             name = safe_name(item.get('comment_id'))
             for index, url in enumerate(item.get('image_urls') or [], 1):
-                tasks.append((url, folder / 'comments' / f'{name}-{index}', item, 'image_paths'))
+                tasks.append((url, folder / 'comments' / f'{name}-{index}', item, 'image_paths', False))
         author = doc.get('author_profile') or {}
         avatar_key = safe_name(author.get('user_id') or doc.get('user_id'))
         if author.get('avatar_url'):
             if avatar_key in self.avatars:
                 author['avatar_path'] = self.avatars[avatar_key]
             else:
-                tasks.append((author['avatar_url'], root / 'avatars' / avatar_key, author, 'avatar_path'))
-        failed = 0
-        for number, (url, stem, target, field) in enumerate(tasks, 1):
+                tasks.append((author['avatar_url'], root / 'avatars' / avatar_key, author, 'avatar_path', False))
+        failed = {False: 0, True: 0}
+        cover = doc['images'][0] if doc['images'] else None
+        for number, (url, stem, target, field, video) in enumerate(tasks, 1):
             if self.stop_event.is_set():
                 raise Stopped()
-            self._step(step=f'下载图片 {number}/{len(tasks)}')
+            self._step(step=f'下载{"视频" if video else "图片"} {number}/{len(tasks)}')
             try:
-                saved = media.save_image(url, stem)
+                saved = media.save(url, stem, self.platform, video=video, cancelled=self.stop_event.is_set,
+                                   timeout=60 if video else 25)
             except media.MediaError as exc:
-                failed += 1
+                if self.stop_event.is_set():
+                    raise Stopped() from None
+                failed[video] += 1
                 target.setdefault('download_errors', []).append(str(exc))
                 continue
             if field == 'local_path':
                 target.update(local_path=saved['path'], bytes=saved['bytes'], sha256=saved['sha256'])
-                if target is doc['images'][0]:
+                if target is cover:
                     self._step(cover_file=saved['path'])
             elif field == 'avatar_path':
                 target['avatar_path'] = self.avatars[avatar_key] = saved['path']
             else:
                 target['image_paths'].append(saved['path'])
-        if failed:
-            doc['image_errors'] = failed
-            self.log(f'{failed} 张图片下载失败，笔记照常保存', 'warn')
+        if failed[False]:
+            doc['image_errors'] = failed[False]
+        if failed[True]:
+            doc['video_errors'] = failed[True]
+        if failed[False] or failed[True]:
+            parts = [f'{failed[False]} 张图片'] if failed[False] else []
+            parts += [f'{failed[True]} 个视频'] if failed[True] else []
+            self.log(f'{"和".join(parts)}下载失败，{self.platform.item}照常保存', 'warn')

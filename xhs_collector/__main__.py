@@ -27,7 +27,7 @@ def _console_safe():
 
 
 def check():
-    from . import ego, settings
+    from . import ego, platforms, settings
     from .storage import StorageError, count_saved
 
     ok = True
@@ -46,20 +46,24 @@ def check():
         ok = False
         print(f'[问题] {ego.MISSING}')
     current = settings.load()
-    try:
-        count, label = count_saved(current)
-        print(f'[通过] 数据存储：{label}，已有 {count} 条笔记')
-    except StorageError as exc:
-        ok = False
-        print(f'[问题] 数据存储：{exc}')
+    for key in platforms.ORDER:
+        site = platforms.PLATFORMS[key]
+        try:
+            count, label = count_saved(settings.run_settings(current, key))
+            print(f'[通过] {site.say(site.name + "数据存储")}：{label}，已有 {count} 条{site.item}')
+        except StorageError as exc:
+            ok = False
+            print(f'[问题] {site.say(site.name + "数据存储")}：{exc}')
     print('环境检查通过。' if ok else '请按上面的提示处理后再试。')
     return 0 if ok else 1
 
 
 def run_in_terminal(args):
-    from . import ego, settings
+    from . import ego, platforms, settings
     from .collector import Collector
+    from .platforms.base import minutes_text
 
+    site = platforms.get(args.platform)
     overrides = {}
     if args.keyword:
         overrides['keywords'] = args.keyword
@@ -68,19 +72,21 @@ def run_in_terminal(args):
         if value is not None:
             overrides[key] = value
     try:
-        current = settings.validate(overrides, base=settings.load())
+        saved = settings.validate({'platforms': {site.key: overrides}}, base=settings.load())
     except settings.SettingsError as exc:
         print(exc)
         return 2
+    current = settings.run_settings(saved, site.key)
     if not current['keywords']:
-        print('请用 -k 指定关键词，或先在网页控制台保存关键词。')
+        print(site.say(f'请用 -k 指定关键词，或先在网页控制台保存{site.name}的关键词。'))
         return 2
     if not ego.find_ego():
         print(ego.MISSING)
         return 1
-    if current['interval_seconds'] < settings.SAFE_INTERVAL:
-        print(f'注意：采集间隔 {current["interval_seconds"]} 秒，低于 1 分钟，可能触发小红书风控。')
-    print('开始采集：' + '、'.join(current['keywords']) + '。按 Ctrl+C 停止。', flush=True)
+    if current['interval_seconds'] < site.safe_interval:
+        print(site.say(f'注意：采集间隔 {current["interval_seconds"]} 秒，低于 {minutes_text(site.safe_interval)}，'
+                       f'可能触发{site.name}风控。'))
+    print(site.say(f'开始采集{site.name}：') + '、'.join(current['keywords']) + '。按 Ctrl+C 停止。', flush=True)
     collector = Collector(current, origin='terminal')
     collector.start()
     try:
@@ -203,6 +209,7 @@ def stop(args):
 
 def main(argv=None):
     _console_safe()
+    from .platforms import ORDER as PLATFORM_KEYS
     from .web import DEFAULT_HOST, DEFAULT_PORT
 
     port_option = argparse.ArgumentParser(add_help=False)
@@ -217,17 +224,19 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         prog='xhs-collector', parents=[web_options],
-        description='小红书笔记采集器。不带命令时在后台启动网页控制台，关闭终端后继续运行。')
+        description='小红书采集器（小红书、微博、Instagram）。不带命令时在后台启动网页控制台，关闭终端后继续运行。')
     parser.add_argument('--version', action='version', version=f'xhs-collector {__version__}')
     commands = parser.add_subparsers(dest='command', metavar='命令')
     commands.add_parser('web', parents=[web_options], help='在后台启动网页控制台（默认）')
     commands.add_parser('stop', parents=[port_option], help='退出在后台运行的控制台，正在采集的话先停下')
     commands.add_parser('check', help='检查 Python 依赖、ego lite 和数据存储')
     terminal = commands.add_parser('run', help='不开网页，按已保存的设置直接在终端采集（关闭终端会停止）')
+    terminal.add_argument('-p', '--platform', choices=PLATFORM_KEYS, default='xhs',
+                          help='采集哪个平台：xhs 小红书（默认）、weibo 微博、instagram')
     terminal.add_argument('-k', '--keyword', action='append', help='关键词，可重复多次；不填则用已保存的关键词')
     terminal.add_argument('--max', type=int, help='最多采集多少条（0 不限）')
     terminal.add_argument('--minutes', type=int, help='最长运行多少分钟（0 不限）')
-    terminal.add_argument('--interval', type=int, help='每条间隔秒数')
+    terminal.add_argument('--interval', type=int, help='每条（微博为每页）间隔秒数')
     args = parser.parse_args(argv)
 
     if args.command == 'check':

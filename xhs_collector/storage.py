@@ -1,7 +1,10 @@
-"""Where notes go: CSV files (default), one SQLite file, or a MongoDB collection.
+"""Where posts go: CSV files (default), one SQLite file, or a MongoDB collection.
 
-Every store keeps one record per note_id. A note is a nested dict (see collector.py); CSV
-flattens it into notes.csv plus comments.csv, SQLite keeps it as JSON, MongoDB keeps it as a document.
+Every store keeps one record per post id: `note_id` for Xiaohongshu, `post_id` for the other
+platforms. A post is a nested dict (see collector.py); CSV flattens it with the platform's columns
+(notes.csv plus comments.csv for Xiaohongshu, posts.csv for the others), SQLite keeps it as JSON,
+MongoDB keeps it as a document. Each platform has its own files (see settings.data_folder) or
+MongoDB collection.
 """
 import csv
 import datetime as dt
@@ -15,7 +18,9 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
+from . import platforms
 from .paths import IS_WINDOWS
+from .settings import data_folder
 
 ADDED, UPDATED = 'added', 'updated'   # what save() did; None means the note was already saved
 
@@ -33,7 +38,7 @@ class Store:
         raise NotImplementedError
 
     def save(self, doc, overwrite=False):
-        """ADDED for a new note. A note already saved is left alone (None), or replaced with
+        """ADDED for a new post. A post already saved is left alone (None), or replaced with
         `overwrite` (UPDATED)."""
         raise NotImplementedError
 
@@ -44,8 +49,8 @@ class Store:
         pass
 
     @contextmanager
-    def claim(self, note_id, owner, overwrite=False):
-        """Yield whether this run should collect the note. Only MongoDB is shared between machines."""
+    def claim(self, post_id, owner, overwrite=False):
+        """Yield whether this run should collect the post. Only MongoDB is shared between machines."""
         yield True
 
 
@@ -58,101 +63,20 @@ def _mkdir(folder, label):
 
 # ---------------------------------------------------------------- CSV
 
-LIST_SEPARATOR = ' | '
-NOTE_COLUMNS = (
-    'note_id', 'url', 'title', 'desc', 'type', 'tags', 'likes', 'collects', 'comments_count',
-    'date_display', 'author', 'user_id', 'author_red_id', 'author_ip_location', 'author_bio',
-    'author_followers', 'author_following', 'author_likes_collects', 'image_count', 'image_urls',
-    'image_files', 'comments_saved', 'search_keyword', 'collected_at',
-)
-COMMENT_COLUMNS = (
-    'note_id', 'comment_id', 'parent_comment_id', 'is_reply', 'author', 'user_id', 'text', 'likes',
-    'date_display', 'image_urls', 'image_files', 'collected_at',
-)
-# Free text written by other people. Spreadsheet apps run a cell that starts with = + - @ as a formula.
-TEXT_COLUMNS = {'title', 'desc', 'tags', 'author', 'author_bio', 'text'}
-
-
-def _cell(value):
-    if value is None:
-        return ''
-    if isinstance(value, bool):
-        return 'true' if value else 'false'
-    if isinstance(value, (list, tuple)):
-        return LIST_SEPARATOR.join(_cell(v) for v in value if v not in (None, ''))
-    return str(value)
-
-
-def _row(values):
-    row = {}
-    for key, value in values.items():
-        text = _cell(value)
-        if key in TEXT_COLUMNS and text[:1] in ('=', '+', '-', '@', '\t', '\r'):
-            text = "'" + text
-        row[key] = text
-    return row
-
-
-def note_row(doc):
-    author = doc.get('author_profile') or {}
-    counts = author.get('counts') or {}
-    images = doc.get('images') or []
-    return _row({
-        'note_id': doc.get('note_id'),
-        'url': doc.get('url'),
-        'title': doc.get('title'),
-        'desc': doc.get('desc'),
-        'type': doc.get('type'),
-        'tags': ' '.join(doc.get('tags') or []),
-        'likes': doc.get('likes'),
-        'collects': doc.get('collects'),
-        'comments_count': doc.get('comments_display'),
-        'date_display': doc.get('date_display'),
-        'author': doc.get('author'),
-        'user_id': doc.get('user_id'),
-        'author_red_id': author.get('red_id'),
-        'author_ip_location': author.get('ip_location'),
-        'author_bio': author.get('bio'),
-        'author_followers': counts.get('粉丝'),
-        'author_following': counts.get('关注'),
-        'author_likes_collects': counts.get('获赞与收藏'),
-        'image_count': doc.get('image_count'),
-        'image_urls': [image.get('url') for image in images],
-        'image_files': [image.get('local_path') for image in images],
-        'comments_saved': doc.get('comments_saved'),
-        'search_keyword': doc.get('search_keyword'),
-        'collected_at': doc.get('collected_at'),
-    })
-
-
-def comment_rows(doc):
-    return [_row({
-        'note_id': doc.get('note_id'),
-        'comment_id': item.get('comment_id'),
-        'parent_comment_id': item.get('thread_id') if item.get('is_reply') else '',
-        'is_reply': bool(item.get('is_reply')),
-        'author': item.get('author'),
-        'user_id': item.get('user_id'),
-        'text': item.get('text'),
-        'likes': item.get('likes_display'),
-        'date_display': item.get('date_display'),
-        'image_urls': item.get('image_urls'),
-        'image_files': item.get('image_paths'),
-        'collected_at': doc.get('collected_at'),
-    }) for item in doc.get('comment_items') or []]
-
-
 class CsvStore(Store):
-    """notes.csv and comments.csv, UTF-8 with BOM so Excel shows Chinese correctly."""
+    """The platform's posts file (and comments file), UTF-8 with BOM so Excel shows Chinese correctly."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, platform):
         self.folder = Path(folder)
+        self.platform = platform
+        self.id_field = platform.id_field
         _mkdir(self.folder, '数据文件夹')
-        self.notes_path = self.folder / 'notes.csv'
-        self.comments_path = self.folder / 'comments.csv'
+        self.notes_path = self.folder / platform.csv_name
+        self.comments_path = self.folder / platform.comment_csv_name if platform.comment_csv_name else None
         self.ids = set()
-        self.note_columns = self._header(self.notes_path, NOTE_COLUMNS, load_ids=True)
-        self.comment_columns = self._header(self.comments_path, COMMENT_COLUMNS)
+        self.note_columns = self._header(self.notes_path, platform.columns, load_ids=True)
+        self.comment_columns = (self._header(self.comments_path, platform.comment_columns)
+                                if self.comments_path else None)
 
     def _header(self, path, columns, load_ids=False):
         """Append with the file's own header, so files from an older version stay aligned."""
@@ -164,8 +88,8 @@ class CsvStore(Store):
                 header = next(reader, None)
                 if not header:
                     return list(columns)
-                if load_ids and 'note_id' in header:
-                    index = header.index('note_id')
+                if load_ids and self.id_field in header:
+                    index = header.index(self.id_field)
                     for row in reader:
                         if len(row) > index and row[index]:
                             self.ids.add(row[index])
@@ -183,15 +107,17 @@ class CsvStore(Store):
         return len(self.ids)
 
     def save(self, doc, overwrite=False):
-        note_id = doc['note_id']
-        comments = comment_rows(doc)
+        note_id = doc[self.id_field]
+        row = self.platform.row(doc)
+        comments = self.platform.comment_rows(doc) if self.comments_path else []
         if note_id in self.ids:
             if not overwrite:
                 return None
-            self._replace(self.notes_path, self.note_columns, note_id, [note_row(doc)])
-            self._replace(self.comments_path, self.comment_columns, note_id, comments)
+            self._replace(self.notes_path, self.note_columns, note_id, [row])
+            if self.comments_path:
+                self._replace(self.comments_path, self.comment_columns, note_id, comments)
             return UPDATED
-        self._append(self.notes_path, self.note_columns, [note_row(doc)])
+        self._append(self.notes_path, self.note_columns, [row])
         if comments:
             self._append(self.comments_path, self.comment_columns, comments)
         self.ids.add(note_id)
@@ -230,22 +156,22 @@ class CsvStore(Store):
         return StorageError(f'无法读取 {path}：{exc}')
 
     def _holds(self, path, note_id):
-        """Whether the file has rows of this note."""
+        """Whether the file has rows of this post."""
         try:
             if not path.exists():
                 return False
             with path.open(encoding='utf-8-sig', newline='') as stream:
                 reader = csv.reader(stream)
                 header = next(reader, None)
-                if not header or 'note_id' not in header:
+                if not header or self.id_field not in header:
                     return False
-                index = header.index('note_id')
+                index = header.index(self.id_field)
                 return any(len(row) > index and row[index] == note_id for row in reader)
         except (OSError, csv.Error, UnicodeDecodeError) as exc:
             raise self._read_error(path, exc) from None
 
     def _replace(self, path, columns, note_id, rows):
-        """Drop the note's earlier rows, then add `rows` at the end. Rewrites the whole file."""
+        """Drop the post's earlier rows, then add `rows` at the end. Rewrites the whole file."""
         if not self._holds(path, note_id):
             if rows:
                 self._append(path, columns, rows)
@@ -257,7 +183,7 @@ class CsvStore(Store):
                         path.open(encoding='utf-8-sig', newline='') as stream:
                     reader, writer = csv.reader(stream), csv.writer(out)
                     header = next(reader)
-                    index = header.index('note_id')
+                    index = header.index(self.id_field)
                     writer.writerow(header)
                     writer.writerows(row for row in reader if len(row) <= index or row[index] != note_id)
                     csv.DictWriter(out, fieldnames=columns, restval='', extrasaction='ignore').writerows(rows)
@@ -275,15 +201,17 @@ class CsvStore(Store):
 # ---------------------------------------------------------------- SQLite
 
 class SqliteStore(Store):
-    """notes.sqlite3 with one table: posts(note_id, document JSON)."""
+    """One SQLite file with one table: posts(<id field>, document JSON). Xiaohongshu's is
+    notes.sqlite3 with posts(note_id, document)."""
 
-    def __init__(self, folder):
+    def __init__(self, folder, platform):
         folder = Path(folder)
         _mkdir(folder, '数据文件夹')
-        self.path = folder / 'notes.sqlite3'
+        self.path = folder / platform.sqlite_name
+        self.id_field = field = platform.id_field
         try:
             self.db = sqlite3.connect(str(self.path), timeout=10, isolation_level=None)
-            self.db.execute('CREATE TABLE IF NOT EXISTS posts (note_id TEXT PRIMARY KEY, document TEXT NOT NULL)')
+            self.db.execute(f'CREATE TABLE IF NOT EXISTS posts ({field} TEXT PRIMARY KEY, document TEXT NOT NULL)')
         except sqlite3.Error as exc:
             raise StorageError(f'无法打开 SQLite 文件 {self.path}：{exc}') from None
 
@@ -297,22 +225,23 @@ class SqliteStore(Store):
             for start in range(0, len(ids), 500):
                 chunk = ids[start:start + 500]
                 marks = ','.join('?' * len(chunk))
-                rows = self.db.execute(f'SELECT note_id FROM posts WHERE note_id IN ({marks})', chunk)
+                rows = self.db.execute(f'SELECT {self.id_field} FROM posts WHERE {self.id_field} IN ({marks})', chunk)
                 found.update(row[0] for row in rows)
         except sqlite3.Error as exc:
             raise StorageError(f'SQLite 读取失败：{exc}') from None
         return found
 
     def save(self, doc, overwrite=False):
-        note_id, document = doc['note_id'], json.dumps(doc, ensure_ascii=False)
+        field = self.id_field
+        note_id, document = doc[field], json.dumps(doc, ensure_ascii=False)
         try:
-            cursor = self.db.execute('INSERT OR IGNORE INTO posts (note_id, document) VALUES (?, ?)',
+            cursor = self.db.execute(f'INSERT OR IGNORE INTO posts ({field}, document) VALUES (?, ?)',
                                      (note_id, document))
             if cursor.rowcount == 1:
                 return ADDED
             if not overwrite:
                 return None
-            self.db.execute('UPDATE posts SET document = ? WHERE note_id = ?', (document, note_id))
+            self.db.execute(f'UPDATE posts SET document = ? WHERE {field} = ?', (document, note_id))
         except sqlite3.Error as exc:
             raise StorageError(f'SQLite 写入失败：{exc}') from None
         return UPDATED
@@ -330,13 +259,13 @@ class SqliteStore(Store):
 # ---------------------------------------------------------------- MongoDB
 
 class MongoStore(Store):
-    """The collection is created on first use, with a unique index on note_id.
+    """The collection is created on first use, with a unique index on the post id field.
 
     `<collection>_claims` keeps several machines that share the database from opening the
-    same note at the same time; a crashed run's claim expires after an hour.
+    same post at the same time; a crashed run's claim expires after an hour.
     """
 
-    def __init__(self, uri, collection):
+    def __init__(self, uri, collection, id_field):
         try:
             from pymongo import MongoClient
             from pymongo import errors
@@ -344,6 +273,7 @@ class MongoStore(Store):
             raise StorageError('缺少 pymongo。请重新运行启动脚本，它会自动安装依赖。') from None
         self.errors = errors
         self.collection = collection
+        self.id_field = id_field
         self.client = None
         try:
             self.client = MongoClient(uri, serverSelectionTimeoutMS=5000, connectTimeoutMS=5000)
@@ -355,7 +285,7 @@ class MongoStore(Store):
                 except errors.CollectionInvalid:
                     pass  # another machine created it first
             self.posts = db[collection]
-            self.posts.create_index('note_id', unique=True)
+            self.posts.create_index(id_field, unique=True)
             self.claims = db[collection + '_claims']
             self.claims.create_index('expires', expireAfterSeconds=0)
         except (errors.PyMongoError, ValueError, TypeError) as exc:
@@ -377,12 +307,12 @@ class MongoStore(Store):
 
     def known(self, ids):
         try:
-            return set(self.posts.distinct('note_id', {'note_id': {'$in': list(ids)}}))
+            return set(self.posts.distinct(self.id_field, {self.id_field: {'$in': list(ids)}}))
         except self.errors.PyMongoError as exc:
             raise self._fail(exc) from None
 
     def save(self, doc, overwrite=False):
-        where = {'note_id': doc['note_id']}
+        where = {self.id_field: doc[self.id_field]}
         try:
             if overwrite:
                 result = self.posts.replace_one(where, doc, upsert=True)
@@ -406,11 +336,11 @@ class MongoStore(Store):
         self.client.close()
 
     @contextmanager
-    def claim(self, note_id, owner, overwrite=False):
+    def claim(self, post_id, owner, overwrite=False):
         now = dt.datetime.now(dt.timezone.utc)
         try:
             # Matches only a missing or expired claim; a live claim makes the upsert collide.
-            self.claims.update_one({'_id': note_id, 'expires': {'$lte': now}},
+            self.claims.update_one({'_id': post_id, 'expires': {'$lte': now}},
                                    {'$set': {'owner': owner, 'expires': now + dt.timedelta(hours=1)}},
                                    upsert=True)
         except self.errors.DuplicateKeyError:
@@ -420,38 +350,41 @@ class MongoStore(Store):
             raise self._fail(exc) from None
         try:
             try:
-                fresh = overwrite or self.posts.find_one({'note_id': note_id}, {'_id': 1}) is None
+                fresh = overwrite or self.posts.find_one({self.id_field: post_id}, {'_id': 1}) is None
             except self.errors.PyMongoError as exc:
                 raise self._fail(exc) from None
             yield fresh
         finally:
             try:
-                self.claims.delete_one({'_id': note_id, 'owner': owner})
+                self.claims.delete_one({'_id': post_id, 'owner': owner})
             except self.errors.PyMongoError:
                 pass  # expires by itself
 
 
-def count_saved(settings):
-    """(count, description) without creating folders or files that do not exist yet."""
-    kind = settings['storage']
+def count_saved(run):
+    """(count, description) of a run's store, without creating folders or files that do not exist yet."""
+    platform = platforms.get(run['platform'])
+    kind = run['storage']
     if kind in ('csv', 'sqlite'):
-        folder = Path(settings['data_dir'])
-        name = 'notes.csv' if kind == 'csv' else 'notes.sqlite3'
+        folder = data_folder(run)
+        name = platform.csv_name if kind == 'csv' else platform.sqlite_name
         if not (folder / name).exists():
             return 0, f'CSV · {folder}' if kind == 'csv' else f'SQLite · {folder / name}'
-    store = open_store(settings)
+    store = open_store(run)
     try:
         return store.count(), store.describe()
     finally:
         store.close()
 
 
-def open_store(settings):
-    kind = settings['storage']
+def open_store(run):
+    """The store for a run's settings (see settings.run_settings)."""
+    platform = platforms.get(run['platform'])
+    kind = run['storage']
     if kind == 'csv':
-        return CsvStore(settings['data_dir'])
+        return CsvStore(data_folder(run), platform)
     if kind == 'sqlite':
-        return SqliteStore(settings['data_dir'])
+        return SqliteStore(data_folder(run), platform)
     if kind == 'mongo':
-        return MongoStore(settings['mongo_uri'], settings['mongo_collection'])
+        return MongoStore(run['mongo_uri'], run['mongo_collection'], platform.id_field)
     raise StorageError(f'未知的存储方式：{kind}')

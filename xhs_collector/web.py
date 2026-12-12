@@ -1,4 +1,4 @@
-"""Local web console: settings, start/stop, live progress, scheduled starts.
+"""Local web console: settings, start/stop, live progress, scheduled starts, for every platform.
 
 Listens on 0.0.0.0 by default so phones and other computers on the same network can open it.
 There is no login: anyone on the network can control it. `--host 127.0.0.1` keeps it local.
@@ -21,7 +21,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from . import __version__, ego, rest, system
+from . import __version__, ego, platforms, rest, system
 from . import settings as config
 from .collector import Collector
 from .paths import IS_MAC, IS_WINDOWS
@@ -43,39 +43,58 @@ class UserError(Exception):
     """Shown to the user as is."""
 
 
-def platform_name():
+def os_name():
     return 'mac' if IS_MAC else 'windows' if IS_WINDOWS else 'linux'
 
 
+def _site(data):
+    """The platform a request is about (`platform` in its body)."""
+    key = data.get('platform') if isinstance(data, dict) else None
+    if key not in platforms.PLATFORMS:
+        raise UserError('请选择要采集的平台')
+    return platforms.PLATFORMS[key]
+
+
 class App:
+    """The console's state. Each platform has its own run; several may run at the same time."""
+
     def __init__(self, lan_urls=()):
         self.lock = threading.RLock()
         self.lan_urls = list(lan_urls)
         self.settings = config.load()
-        self.collector = None       # the current or most recent run
-        self.reaped = None          # run_id of the last run whose end was handled
-        self.edited_run = None      # run_id of the run during which settings were last saved
+        self.collectors = {}        # platform key: its current or most recent run
+        self.reaped = {}            # platform key: run_id of its last run whose end was handled
+        self.edited_runs = {}       # platform key: run_id of its run during which settings were last saved
         self.jobs = {}
         self.notices = []           # scheduler messages, shown with the run log
         self.closing = False
-        self.count = {'value': None, 'error': None, 'busy': False, 'storage': ''}
-        self.count_generation = 0
+        self.counts = {key: {'value': None, 'error': None, 'busy': False, 'storage': ''}
+                       for key in platforms.ORDER}
+        self.count_generations = dict.fromkeys(platforms.ORDER, 0)
         self.ego_cache = (0.0, None)
         self.on_quit = lambda: None  # serve() makes this stop the web server
 
     # ------------------------------------------------------------ status
 
-    def running(self):
-        return self.collector is not None and self.collector.is_alive()
+    def running(self, key=None):
+        """Whether the platform's run (any run without `key`) is going on."""
+        if key is None:
+            return any(self.running(name) for name in platforms.ORDER)
+        collector = self.collectors.get(key)
+        return collector is not None and collector.is_alive()
 
-    def restart_needed(self):
-        """Settings saved during the current run differ from the ones it started with.
+    def run_settings(self, key):
+        return config.run_settings(self.settings, key)
+
+    def restart_needed(self, key):
+        """Settings saved during the platform's current run differ from the ones it started with.
 
         A run keeps the settings it started with, so the new ones take effect only on the next start.
         """
         with self.lock:
-            return (self.running() and self.edited_run == self.collector.run_id
-                    and self.collector.settings != self.settings)
+            collector = self.collectors.get(key)
+            return (self.running(key) and self.edited_runs.get(key) == collector.run_id
+                    and collector.settings != self.run_settings(key))
 
     def ego(self, fresh=False):
         checked, status = self.ego_cache
@@ -86,61 +105,70 @@ class App:
         return status
 
     def _reap(self):
-        collector = self.collector
-        if collector is not None and not collector.is_alive() and self.reaped != collector.run_id:
-            self.reaped = collector.run_id
-            self.refresh_count()
+        for key, collector in self.collectors.items():
+            if not collector.is_alive() and self.reaped.get(key) != collector.run_id:
+                self.reaped[key] = collector.run_id
+                self.refresh_count(keys=[key])
 
     def state(self):
         with self.lock:
             self._reap()
             jobs = [dict(job['view'], id=key) for key, job in self.jobs.items()]
+            runs = {key: self.run_settings(key) for key in platforms.ORDER}
             return {
-                'app': 'xhs-collector', 'version': __version__, 'platform': platform_name(),
+                'app': 'xhs-collector', 'version': __version__, 'os': os_name(),
                 'now': time.time(), 'lan_urls': self.lan_urls, 'settings': self.settings,
-                'image_dir': str(config.image_folder(self.settings)),
-                'limits': {'min_interval': config.MIN_INTERVAL, 'safe_interval': config.SAFE_INTERVAL,
-                           'max_comments': config.MAX_COMMENTS},
-                'rest': rest.status(self.settings),
-                'ego': self.ego(), 'running': self.running(), 'restart_needed': self.restart_needed(),
-                'run': self.collector.snapshot() if self.collector else None,
-                'count': dict(self.count), 'jobs': sorted(jobs, key=lambda job: job['at']),
+                'platforms': [platforms.PLATFORMS[key].meta() for key in platforms.ORDER],
+                'image_dirs': {key: str(config.image_folder(run)) for key, run in runs.items()},
+                'limits': {'min_interval': config.MIN_INTERVAL, 'max_comments': config.MAX_COMMENTS},
+                'rest': {key: rest.status(run) for key, run in runs.items()},
+                'ego': self.ego(),
+                'running': {key: self.running(key) for key in platforms.ORDER},
+                'restart_needed': {key: self.restart_needed(key) for key in platforms.ORDER},
+                'runs': {key: collector.snapshot() for key, collector in self.collectors.items()},
+                'counts': {key: dict(count) for key, count in self.counts.items()},
+                'jobs': sorted(jobs, key=lambda job: job['at']),
                 'notices': list(self.notices),
             }
 
-    def notice(self, text, level='info'):
+    def notice(self, text, level='info', key=None):
+        """A scheduler message; `key` shows it with that platform's log only."""
         print(time.strftime('%H:%M:%S'), text, flush=True)
         with self.lock:
-            self.notices.append({'t': time.time(), 'level': level, 'text': text})
+            self.notices.append({'t': time.time(), 'level': level, 'text': text, 'platform': key})
             del self.notices[:-20]
 
-    def refresh_count(self, data=None):
-        """Count saved notes in the background; for MongoDB this also creates the collection."""
+    def refresh_count(self, data=None, keys=None):
+        """Count saved posts in the background; for MongoDB this also creates the collection."""
+        keys = list(keys or platforms.ORDER)
         with self.lock:
-            self.count_generation += 1
-            generation = self.count_generation
-            settings = dict(self.settings)
-            self.count['busy'] = True
+            work_list = []
+            for key in keys:
+                self.count_generations[key] += 1
+                self.counts[key]['busy'] = True
+                work_list.append((key, self.count_generations[key], self.run_settings(key)))
 
         def work():
-            value, error, label = None, None, ''
-            try:
-                value, label = count_saved(settings)
-            except StorageError as exc:
-                error = str(exc)
-            except Exception as exc:
-                error = '读取失败：' + str(exc)[:200]
-            with self.lock:
-                if generation == self.count_generation:
-                    self.count = {'value': value, 'error': error, 'busy': False, 'storage': label}
+            for key, generation, run in work_list:
+                value, error, label = None, None, ''
+                try:
+                    value, label = count_saved(run)
+                except StorageError as exc:
+                    error = str(exc)
+                except Exception as exc:
+                    error = '读取失败：' + str(exc)[:200]
+                with self.lock:
+                    if generation == self.count_generations[key]:
+                        self.counts[key] = {'value': value, 'error': error, 'busy': False, 'storage': label}
 
         threading.Thread(target=work, name='count', daemon=True).start()
         return {}
 
-    def thumbnail(self, note_id):
-        if not re.fullmatch(r'[0-9a-f]{24}', note_id) or self.collector is None:
+    def thumbnail(self, key, post_id):
+        collector = self.collectors.get(key)
+        if not re.fullmatch(r'[A-Za-z0-9_-]{1,64}', post_id) or collector is None:
             return None
-        file, root = self.collector.cover_file(note_id)
+        file, root = collector.cover_file(post_id)
         if not file or not root:
             return None
         try:
@@ -154,6 +182,7 @@ class App:
     # ------------------------------------------------------------ settings and runs
 
     def save_settings(self, data):
+        """Save settings of the shape config.validate takes (shared ones plus `platforms`)."""
         with self.lock:
             new = config.validate(data, base=self.settings)
             try:
@@ -161,56 +190,65 @@ class App:
             except OSError as exc:
                 raise UserError(f'设置保存失败：{exc}') from None
             storage_keys = ('storage', 'data_dir', 'mongo_uri', 'mongo_collection')
-            changed = any(new[key] != self.settings[key] for key in storage_keys)
+            changed = [key for key in platforms.ORDER
+                       if any(config.run_settings(new, key)[name] != self.run_settings(key)[name]
+                              for name in storage_keys) or self.counts[key]['value'] is None]
             self.settings = new
-            if self.running():
-                self.edited_run = self.collector.run_id
-            restart = self.restart_needed()
-        if changed or self.count['value'] is None:
-            self.refresh_count()
+            for key in platforms.ORDER:
+                if self.running(key):
+                    self.edited_runs[key] = self.collectors[key].run_id
+            restart = {key: self.restart_needed(key) for key in platforms.ORDER}
+        if changed:
+            self.refresh_count(keys=changed)
         return {'settings': new, 'restart_needed': restart}
 
     def start(self, data=None, origin='manual', snapshot=None):
+        """Start a platform's run. From the console `data` holds `platform`, the settings to save
+        first (`settings`) and `claim`; the scheduler passes the run settings as `snapshot`."""
+        data = data or {}
+        site = platforms.get(snapshot['platform']) if snapshot is not None else _site(data)
         # A run the user starts here may take the ego lite task space back from them: without asking
         # after we handed it over (login, verification), after asking if they took it over themselves.
         # Scheduled runs never do; they stop if the space is not ours.
         takeover = None
         if origin == 'manual':
-            claim = bool((data or {}).get('claim'))
-            owner = ego.space_owner(ego.COLLECT_SPACE)
+            claim = bool(data.get('claim'))
+            owner = ego.space_owner(site)
             if owner not in (None, 'agent', 'agentDelegatedToUser') and not claim:
-                raise ego.NeedsClaim(ego.claim_question(ego.COLLECT_SPACE))
+                raise ego.NeedsClaim(ego.claim_question(site.collect_space))
             takeover = {'resume': True, 'claim': claim}
         with self.lock:
             if self.closing:
                 raise UserError('控制台正在关闭')
-            if self.running():
-                raise UserError('已有采集任务在运行')
+            if self.running(site.key):
+                raise UserError(site.say(f'{site.name}已有采集任务在运行'))
             if snapshot is None:
-                if data:
-                    self.save_settings(data)
-                snapshot = self.settings
+                if isinstance(data.get('settings'), dict):
+                    self.save_settings(data['settings'])
+                snapshot = self.run_settings(site.key)
             if not snapshot['keywords']:
-                raise UserError('请至少填写一个关键词')
+                raise UserError(site.say(f'请至少填写一个{site.name}关键词'))
             if not self.ego(fresh=True)['installed']:
                 raise UserError(ego.MISSING)
             self._reap()
             collector = Collector(dict(snapshot), origin=origin, takeover=takeover)
             collector.start()
-            self.collector = collector
+            self.collectors[site.key] = collector
         return {}
 
     def stop(self, data=None):
+        site = _site(data)
         with self.lock:
-            if not self.running():
-                raise UserError('当前没有运行中的任务')
-            self.collector.stop()
+            if not self.running(site.key):
+                raise UserError(site.say(f'{site.name}当前没有运行中的任务'))
+            self.collectors[site.key].stop()
         return {}
 
     def test_storage(self, data):
         """Check a storage choice before saving it. MongoDB collections are created here."""
-        settings = config.validate(data, base=self.settings)
-        store = open_store(settings)
+        site = _site(data)
+        settings = config.validate(data.get('settings') or {}, base=self.settings)
+        store = open_store(config.run_settings(settings, site.key))
         try:
             return {'count': store.count(), 'storage': store.describe()}
         finally:
@@ -219,19 +257,20 @@ class App:
     # ------------------------------------------------------------ scheduled starts
 
     def add_job(self, data):
+        site = _site(data)
         at = data.get('at')
         now = time.time()
         if isinstance(at, bool) or not isinstance(at, (int, float)) or not now + 5 < at < now + 366 * 86400:
             raise UserError('请选择将来的启动时间')
-        snapshot = config.validate(data.get('settings') or {}, base=self.settings)
+        snapshot = config.run_settings(config.validate(data.get('settings') or {}, base=self.settings), site.key)
         if not snapshot['keywords']:
-            raise UserError('请至少填写一个关键词')
+            raise UserError(site.say(f'请至少填写一个{site.name}关键词'))
         with self.lock:
             if len(self.jobs) >= 50:
                 raise UserError('定时任务最多 50 个')
             self.jobs[uuid.uuid4().hex[:12]] = {'at': float(at), 'settings': snapshot, 'view': {
-                'at': float(at), 'keywords': snapshot['keywords'], 'max_notes': snapshot['max_notes'],
-                'duration_minutes': snapshot['duration_minutes'],
+                'at': float(at), 'platform': site.key, 'keywords': snapshot['keywords'],
+                'max_notes': snapshot['max_notes'], 'duration_minutes': snapshot['duration_minutes'],
                 'interval_seconds': snapshot['interval_seconds']}}
         return {}
 
@@ -250,11 +289,13 @@ class App:
                 due = sorted((job['at'], key) for key, job in self.jobs.items() if job['at'] <= time.time())
                 for _, key in due:
                     job = self.jobs.pop(key)
+                    site = platforms.get(job['settings']['platform'])
                     try:
                         self.start(snapshot=job['settings'], origin='schedule')
-                        self.notice('定时任务已开始：' + '、'.join(job['settings']['keywords']))
+                        self.notice(site.say(f'{site.name}定时任务已开始：') + '、'.join(job['settings']['keywords']),
+                                    key=site.key)
                     except UserError as exc:
-                        self.notice(f'定时任务未启动：{exc}', 'warn')
+                        self.notice(site.say(f'{site.name}定时任务未启动：') + str(exc), 'warn', key=site.key)
 
     # ------------------------------------------------------------ ego lite
 
@@ -265,13 +306,14 @@ class App:
         return {'ego': status}
 
     def ego_open(self, data):
-        return {'message': ego.open_login_page(claim=bool(data.get('claim')))}
+        return {'message': ego.open_login_page(_site(data), claim=bool(data.get('claim')))}
 
     def ego_login(self, data):
-        if self.running():
-            raise UserError('采集进行中，为避免打扰采集页面，暂不检查登录状态')
+        site = _site(data)
+        if self.running(site.key):
+            raise UserError(site.say(f'{site.name}采集进行中，为避免打扰采集页面，暂不检查登录状态'))
         # The automatic check when the console opens must not take the login page from the user.
-        code, text = ego.login_status(resume=not data.get('silent'), claim=bool(data.get('claim')))
+        code, text = ego.login_status(site, resume=not data.get('silent'), claim=bool(data.get('claim')))
         return {'login': code, 'message': text}
 
     # ------------------------------------------------------------ folders
@@ -304,16 +346,19 @@ class App:
         with self.lock:
             self.closing = True
             self.jobs.clear()
-            collector = self.collector if self.running() else None
-        if collector is not None:
+            running = [collector for key, collector in self.collectors.items() if self.running(key)]
+        if running:
             print('正在停止采集…', flush=True)
-            collector.stop()
-            collector.join(20)
+            for collector in running:
+                collector.stop()
+            deadline = time.monotonic() + 20
+            for collector in running:
+                collector.join(max(0.1, deadline - time.monotonic()))
 
     def quit(self, data=None):
         """Exit the program. It runs in the background, so this replaces closing its window.
 
-        Answers once a run has stopped, so the caller knows the collecting is over.
+        Answers once the runs have stopped, so the caller knows the collecting is over.
         """
         print(time.strftime('%H:%M:%S'), '收到退出请求', flush=True)
         self.shutdown()
@@ -401,7 +446,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == '/api/state':
             return self._json(app.state())
         if path.startswith('/api/thumb/'):
-            file = app.thumbnail(path[len('/api/thumb/'):])
+            key, _, post_id = path[len('/api/thumb/'):].partition('/')
+            file = app.thumbnail(key, post_id)
             if file is not None:
                 kind = IMAGE_TYPES.get(file.suffix.lower(), 'application/octet-stream')
                 return self._send(200, file.read_bytes(), kind)

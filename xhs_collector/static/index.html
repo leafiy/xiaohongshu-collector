@@ -213,12 +213,32 @@ input:focus, textarea:focus, select:focus { border-color: var(--focus); box-shad
 
 footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--faint); font-size: 12px; }
 
+.tabs { max-width: 1200px; margin: 0 auto; padding: 12px 24px 0; display: flex; gap: 8px; flex-wrap: wrap; }
+.tab {
+  display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: 10px;
+  border: 1px solid var(--line); background: #fff; cursor: pointer; font-weight: 600; font-size: 15px;
+  transition: background .15s, border-color .15s;
+}
+.tab:hover { border-color: var(--line-strong); }
+.tab small { font-weight: 400; color: var(--muted); font-size: 12px; }
+.tab[aria-selected="true"] { background: var(--ink); border-color: var(--ink); color: #fff; }
+.tab[aria-selected="true"] small { color: rgba(255, 255, 255, .72); }
+.tab:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--faint); flex: none; }
+.dot.live { background: var(--live); animation: pulse 1.6s ease-in-out infinite; }
+.dot.wait { background: #d08a00; }
+.dot.err { background: var(--err); }
+.dot.done { background: var(--ok); }
+.tab[aria-selected="true"] .dot.live { background: #8db8ff; }
+@media (prefers-reduced-motion: reduce) { .dot.live { animation: none; } }
+
 @media (max-width: 980px) {
   .layout { grid-template-columns: minmax(0, 1fr); }
   .status-column { order: -1; }
 }
 @media (max-width: 560px) {
-  .topbar, .layout { padding-left: 14px; padding-right: 14px; }
+  .topbar, .layout, .tabs { padding-left: 14px; padding-right: 14px; }
+  .tab { padding: 7px 12px; }
   .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .grid2 { grid-template-columns: 1fr; }
   .now { grid-template-columns: 72px minmax(0, 1fr); }
@@ -230,7 +250,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 <header class="topbar">
   <div>
     <h1>小红书采集器</h1>
-    <p class="subtitle">采集控制台 <span id="version"></span><span id="lanUrl"></span></p>
+    <p class="subtitle">小红书 · 微博 · Instagram 采集控制台 <span id="version"></span><span id="lanUrl"></span></p>
   </div>
   <div class="chips">
     <span id="egoChip" class="chip">正在检测 ego lite</span>
@@ -257,7 +277,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 <section id="egoBanner" class="banner err" hidden>
   <div>
     <strong>未检测到 ego lite，暂时无法开始采集</strong>
-    <p>本工具通过 ego lite 浏览器打开小红书页面。请先下载安装，<span id="egoHint"></span></p>
+    <p>本工具通过 ego lite 浏览器打开小红书、微博、Instagram 页面。请先下载安装，<span id="egoHint"></span></p>
   </div>
   <div class="buttons">
     <a id="egoDownload" class="btn primary" href="https://lite.ego.app/download" target="_blank" rel="noreferrer">下载 ego lite</a>
@@ -265,7 +285,9 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
   </div>
 </section>
 
-<main class="layout">
+<nav id="tabs" class="tabs" role="tablist" aria-label="采集平台"></nav>
+
+<main id="main" class="layout">
   <div class="column settings-column">
     <section class="card">
       <h2>采集什么</h2>
@@ -275,12 +297,12 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       </label>
       <label class="check">
         <input id="dedupe" data-setting type="checkbox">
-        <span><b>去重</b><small>跳过以前采过的笔记。关闭后会重新采集，并用最新数据覆盖原记录</small></span>
+        <span><b>去重</b><small id="dedupeHint"></small></span>
       </label>
       <div class="divider"></div>
       <label class="check">
         <input id="exclude_creators" data-setting type="checkbox">
-        <span><b>排除达人</b><small>不采粉丝多的作者发的笔记</small></span>
+        <span><b>排除达人</b><small id="creatorHint"></small></span>
       </label>
       <div id="creatorBox" class="sub">
         <div class="inline">粉丝 <input id="creator_followers" data-setting type="number" min="1" max="100000000" step="1000" inputmode="numeric" style="width:120px"> 及以上算达人</div>
@@ -288,13 +310,13 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       </div>
       <label class="check">
         <input id="exclude_enterprise" data-setting type="checkbox">
-        <span><b>排除企业号</b><small>名字后带蓝色认证标的企业、机构账号</small></span>
+        <span><b id="enterpriseLabel">排除企业号</b><small id="enterpriseHint"></small></span>
       </label>
       <label class="check">
         <input id="exclude_official" data-setting type="checkbox">
-        <span><b>排除官方认证号</b><small>名字后带红色认证标的个人认证账号</small></span>
+        <span><b id="officialLabel">排除官方认证号</b><small id="officialHint"></small></span>
       </label>
-      <p id="screenHint" class="hint" hidden>搜索结果里看不到粉丝数和认证标，所以每位新作者会先打开一次主页确认（结果保留 7 天）。被排除的笔记越多，采到同样数量花的时间越长</p>
+      <p id="screenHint" class="hint" hidden></p>
     </section>
 
     <section class="card">
@@ -303,34 +325,29 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <span>采集间隔</span>
         <div class="inline">
           <input id="interval" data-setting type="number" min="10" max="3600" step="5" inputmode="numeric">
-          <span>秒采集 1 条</span>
+          <span id="intervalUnit">秒采集 1 条</span>
           <span id="intervalRate" class="hint"></span>
         </div>
       </div>
-      <p id="intervalWarn" class="callout warn" hidden>间隔低于 1 分钟，可能触发小红书风控（滑块验证、搜索受限，严重时账号被限制）。建议保持默认的 60 秒。</p>
+      <p id="intervalWarn" class="callout warn" hidden></p>
       <label class="check">
         <input id="account_rest" data-setting type="checkbox">
         <span><b>分批休息</b><small>账号采够一批就强制暂停，休息够了自动继续。不管采集间隔填多少都生效</small></span>
       </label>
       <div id="restBox" class="sub">
         <div class="inline">
-          每采集 <input id="rest_after" data-setting type="number" min="100" max="500" step="50" inputmode="numeric"> 条，休息
-          <select id="rest_hours" data-setting aria-label="休息时长">
-            <option value="1">1 小时</option><option value="2">2 小时</option><option value="3">3 小时</option>
-            <option value="4">4 小时</option><option value="5">5 小时（推荐）</option><option value="6">6 小时</option>
-            <option value="7">7 小时</option><option value="8">8 小时</option><option value="9">9 小时</option>
-            <option value="10">10 小时</option>
-          </select>
+          <span id="restVerb">每采集</span> <input id="rest_after" data-setting type="number" min="100" max="500" step="50" inputmode="numeric"> <span id="restUnit">条，休息</span>
+          <select id="rest_hours" data-setting aria-label="休息时长"></select>
         </div>
-        <span class="hint">每批 100～500 条，休息 1～10 小时</span>
+        <span id="restRange" class="hint"></span>
         <p class="tip">
-          <span>推荐 <b>500 条 + 5 小时</b>：作者长期使用总结出的设置，非常稳</span>
+          <span id="restTip"></span>
           <button id="restRecommend" class="btn small" type="button" hidden>用推荐设置</button>
         </p>
-        <p class="hint">按这台电脑登录的小红书账号计数。停止后再开始不会清零，账号停采满休息时长后才从 0 重新计数。</p>
+        <p id="restAccount" class="hint"></p>
         <p id="restStatus" class="hint"></p>
       </div>
-      <p id="restOffWarn" class="callout warn" hidden>关闭后，无论间隔多长，账号都会一直连续采集，长时间挂机更容易触发风控。推荐开启：每 500 条休息 5 小时。</p>
+      <p id="restOffWarn" class="callout warn" hidden></p>
       <div class="grid2">
         <label class="field">
           <span>最多采集</span>
@@ -345,7 +362,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       </div>
       <label class="check">
         <input id="repeat" data-setting type="checkbox">
-        <span><b>持续模式</b><small>全部关键词采完后，每 10 分钟重新搜索一次新笔记</small></span>
+        <span><b>持续模式</b><small id="repeatHint"></small></span>
       </label>
     </section>
 
@@ -353,30 +370,31 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       <h2>采集内容</h2>
       <label class="check">
         <input id="download_images" data-setting type="checkbox">
-        <span><b>下载图片</b><small>笔记图片（视频笔记为封面）保存到本地</small></span>
+        <span><b id="imagesLabel">下载图片</b><small id="imagesHint"></small></span>
       </label>
       <div id="imageBox" class="sub">
         <div class="field">
-          <span>图片保存位置</span>
+          <span id="imageDirLabel">图片保存位置</span>
           <div class="path">
             <input id="image_dir" data-setting type="text" spellcheck="false" autocomplete="off">
             <button class="btn small" type="button" data-pick="image_dir">选择</button>
             <button class="btn small" type="button" data-open="image_dir">打开</button>
           </div>
-          <span class="hint">留空则放在数据保存位置下的 images 文件夹，每条笔记一个子文件夹</span>
+          <span id="imageDirHint" class="hint"></span>
         </div>
       </div>
-      <label class="check">
+      <label id="commentsRow" class="check">
         <input id="comments" data-setting type="checkbox">
         <span><b>采集评论</b><small>会滚动评论区，每条笔记多花一些时间</small></span>
       </label>
       <div id="commentBox" class="sub">
         <div class="inline">每条笔记最多 <input id="comment_limit" data-setting type="number" min="1" max="200" step="10" inputmode="numeric"> 条（上限 200）</div>
       </div>
-      <label class="check">
+      <label id="authorRow" class="check">
         <input id="author_profile" data-setting type="checkbox">
         <span><b>采集作者主页信息</b><small>粉丝数、IP 属地、简介；每位新作者会多打开一次主页</small></span>
       </label>
+      <p id="contentNote" class="hint" hidden></p>
     </section>
 
     <section class="card">
@@ -386,6 +404,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <label><input type="radio" name="storage" value="sqlite" data-setting><span>SQLite</span></label>
         <label><input type="radio" name="storage" value="mongo" data-setting><span>MongoDB</span></label>
       </div>
+      <p class="hint" style="margin:-6px 0 12px">存储方式和保存位置三个平台共用，各平台的数据分开存放</p>
       <div class="field">
         <span>数据保存位置</span>
         <div class="path">
@@ -402,12 +421,12 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
           <span class="hint">地址里的库名（如 /xhs）即使用的数据库，未写时用 xhs</span>
         </label>
         <div class="field">
-          <span>集合名</span>
+          <span id="collectionLabel">集合名</span>
           <div class="path">
             <input id="mongo_collection" data-setting type="text" spellcheck="false" autocomplete="off" placeholder="xhs_notes">
             <button id="mongoTest" class="btn small" type="button">测试连接</button>
           </div>
-          <span class="hint">集合不存在时自动创建，并按笔记 ID 建唯一索引</span>
+          <span id="collectionHint" class="hint"></span>
         </div>
       </div>
       <p id="countLine" class="note"></p>
@@ -448,7 +467,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <div><b id="statSaved">0</b><span>本次已采</span></div>
         <div><b id="statTotal">—</b><span>库中共计</span></div>
         <div><b id="statElapsed">—</b><span>已运行</span></div>
-        <div><b id="statNext">—</b><span>下一条</span></div>
+        <div><b id="statNext">—</b><span id="statNextLabel">下一条</span></div>
       </div>
       <div id="progress" class="progress" hidden>
         <div class="bar"><i id="barFill"></i></div>
@@ -457,13 +476,13 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       <div id="nowCard" class="now" hidden>
         <div id="nowThumb" class="thumb empty"></div>
         <div style="min-width:0">
-          <div class="label">正在采集</div>
+          <div id="nowLabel" class="label">正在采集</div>
           <a id="nowTitle" class="now-title" target="_blank" rel="noreferrer"></a>
           <div id="nowMeta" class="now-meta"></div>
           <div id="nowStep" class="now-step"></div>
         </div>
       </div>
-      <div id="nowIdle" class="now-idle">开始采集后，这里会显示正在采集的笔记</div>
+      <div id="nowIdle" class="now-idle"></div>
       <p id="runDetail" class="run-detail"></p>
     </section>
 
@@ -473,8 +492,8 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
     </section>
 
     <section class="card">
-      <h2>小红书登录</h2>
-      <p id="loginText" class="loginline">采集前请在 ego lite 中登录小红书。登录在运行本程序的电脑上完成。</p>
+      <h2 id="loginTitle">小红书登录</h2>
+      <p id="loginText" class="loginline"></p>
       <div class="buttons">
         <button id="loginOpen" class="btn" type="button">打开 ego 登录页</button>
         <button id="loginProbe" class="btn" type="button">检查登录状态</button>
@@ -488,8 +507,9 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
   </div>
 </main>
 
-<footer>仅供个人学习与研究使用。请遵守小红书用户协议与相关法律法规，控制采集频率，不要采集或传播他人隐私。</footer>
+<footer>仅供个人学习与研究使用。请遵守各平台的用户协议与相关法律法规，控制采集频率，不要采集或传播他人隐私。</footer>
 <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
 
 <script>
 'use strict';
@@ -501,13 +521,55 @@ const el = (tag, className, text) => {
   return node;
 };
 const ui = {
-  data: null, offset: 0, dirty: false, loaded: false, login: null, probed: false, quit: false,
-  nowKey: null, recentKey: null, logKey: null, jobsKey: null, timer: null,
+  data: null, offset: 0, dirty: false, loaded: false, quit: false, timer: null,
+  tab: null,            // the platform shown
+  draft: null,          // settings as edited, for every platform: {storage, ..., platforms: {key: {...}}}
+  logins: {}, loginTexts: {}, probed: {},
+  nowKey: null, recentKey: null, logKey: null, jobsKey: null, tabsKey: null,
 };
 const remote = !['127.0.0.1', 'localhost'].includes(location.hostname);
 const PHASES = { starting: '准备中', searching: '搜索中', collecting: '采集中', waiting: '等待中', resting: '账号休息中' };
 const WAITING = ['waiting', 'resting'];
-const REST_RECOMMENDED = { after: 500, hours: 5 };  // settings.RECOMMENDED_REST
+const COMMON = ['storage', 'data_dir', 'image_dir', 'mongo_uri'];
+
+// What differs between the platforms on this page; the rest comes from the server (platform meta).
+const TEXT = {
+  xhs: {
+    enterprise: ['排除企业号', '名字后带蓝色认证标的企业、机构账号'],
+    official: ['排除官方认证号', '名字后带红色认证标的个人认证账号'],
+    screen: () => '搜索结果里看不到粉丝数和认证标，所以每位新作者会先打开一次主页确认（结果保留 7 天）。被排除的笔记越多，采到同样数量花的时间越长',
+    risk: '出现滑块验证、搜索受限，严重时账号会被限制',
+    restTip: ['推荐 ', '500 条 + 5 小时', '：作者长期使用总结出的设置，非常稳'],
+    restButton: '用推荐设置',
+    images: ['下载图片', '笔记图片（视频笔记为封面）保存到本地'],
+    login: '采集前请在 ego lite 中登录小红书。登录在运行本程序的电脑上完成。',
+  },
+  weibo: {
+    enterprise: ['排除蓝V机构号', '名字后带蓝色 V 的企业、媒体、政府等机构账号'],
+    official: ['排除个人认证号', '名字后带黄色、橙色或金色 V 的个人认证账号'],
+    screen: (f) => f.exclude_creators
+      ? '认证标在搜索结果里就能看到。排除达人要看粉丝数：每位新作者会先打开一次主页（结果保留 7 天），同样按采集间隔等待并计入分批休息'
+      : '认证标在搜索结果里就能看到，不用打开作者主页',
+    risk: '出现验证码、搜索受限，严重时账号会被限制',
+    restTip: ['默认 ', '100 页 + 5 小时', '（约 2000 条）：偏保守的设置，可按账号情况调整'],
+    restButton: '恢复默认',
+    images: ['下载图片和视频', '微博的图片保存到本地；视频微博保存搜索页播放的视频和封面（视频文件较大）'],
+    login: '采集前请在 ego lite 中登录微博。登录在运行本程序的电脑上完成。',
+  },
+  instagram: {
+    enterprise: ['排除企业号', '设为商家（企业）账号的作者；要打开作者主页才能确认'],
+    official: ['排除认证号', '名字后带蓝勾的认证账号'],
+    screen: (f) => f.exclude_creators || f.exclude_enterprise
+      ? '蓝勾在帖子里就能看到。排除达人或企业号要看作者主页：打开帖子后，每位新作者会再打开一次主页（结果保留 7 天）。被排除的帖子越多，采到同样数量花的时间越长'
+      : '蓝勾在帖子里就能看到，不用打开作者主页',
+    risk: '出现验证、操作受限，严重时账号会被封禁',
+    restTip: ['默认 ', '200 条 + 6 小时', '：Instagram 风控较严，偏保守的设置'],
+    restButton: '恢复默认',
+    images: ['下载图片和视频', '帖子的全部图片保存到本地；Reels 另存搜索页播放的那段视频'],
+    login: '采集前请在 ego lite 中登录 Instagram。登录在运行本程序的电脑上完成；国内网络需要先在这台电脑上开好代理。',
+  },
+};
+const TYPES = { video: '视频', image: '图片', text: '文字', carousel: '多图', reel: 'Reels' };
 
 async function api(path, body) {
   const init = body === undefined
@@ -560,6 +622,24 @@ function duration(seconds) {
 }
 const serverNow = () => Date.now() / 1000 + ui.offset;
 const countdown = (seconds) => seconds < 60 ? `${seconds} 秒` : duration(seconds);
+const minutesText = (seconds) => seconds % 60 === 0 ? `${seconds / 60} 分钟` : `${seconds} 秒`;
+const clone = (value) => JSON.parse(JSON.stringify(value));
+// A space wherever a Latin platform name touches a Chinese character: 打开Instagram首页 → 打开 Instagram 首页.
+function zh(text) {
+  const names = ui.data && ui.data.platforms ? ui.data.platforms.map((p) => p.name).filter((n) => /^[\x00-\x7f]+$/.test(n)) : [];
+  for (const name of names) {
+    const n = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    text = text.replace(new RegExp(`([\u4e00-\u9fff])${n}`, 'g'), `$1 ${name}`)
+      .replace(new RegExp(`${n}([\u4e00-\u9fff])`, 'g'), `${name} $1`);
+  }
+  return text;
+}
+
+// The platform shown, or another one by key.
+function site(key = ui.tab) {
+  return ui.data && ui.data.platforms ? ui.data.platforms.find((p) => p.key === key) : null;
+}
+const siteName = (key) => (site(key) || { name: key }).name;
 
 // ------------------------------------------------------------ settings form
 
@@ -571,7 +651,15 @@ function number(id) {
   const value = $(id).valueAsNumber;
   return Number.isFinite(value) ? value : null;
 }
-function readForm() {
+function readCommon() {
+  return {
+    storage: storageValue(),
+    data_dir: $('data_dir').value.trim(),
+    image_dir: $('image_dir').value.trim(),
+    mongo_uri: $('mongo_uri').value.trim(),
+  };
+}
+function readPlatform() {
   return {
     keywords: $('keywords').value,
     dedupe: $('dedupe').checked,
@@ -587,18 +675,34 @@ function readForm() {
     rest_after: number('rest_after'),
     rest_hours: Number($('rest_hours').value),
     download_images: $('download_images').checked,
-    image_dir: $('image_dir').value.trim(),
     comments: $('comments').checked,
     comment_limit: number('comment_limit'),
     author_profile: $('author_profile').checked,
-    storage: storageValue(),
-    data_dir: $('data_dir').value.trim(),
-    mongo_uri: $('mongo_uri').value.trim(),
     mongo_collection: $('mongo_collection').value.trim(),
   };
 }
-function fillForm(s) {
-  $('keywords').value = s.keywords.join('\n');
+// The form's values into the draft of the platform shown.
+function capture() {
+  if (!ui.draft || !ui.tab) return;
+  Object.assign(ui.draft, readCommon());
+  ui.draft.platforms[ui.tab] = { ...ui.draft.platforms[ui.tab], ...readPlatform() };
+}
+// Settings as the server takes them: the drafts of every platform.
+function draftSettings() {
+  capture();
+  return ui.draft;
+}
+function loadSettings(settings) {
+  ui.draft = clone(settings);
+  setDirty(false);
+  fillForm();
+}
+// The draft of the platform shown into the form.
+function fillForm() {
+  const p = site();
+  if (!ui.draft || !p) return;
+  const s = ui.draft.platforms[ui.tab];
+  $('keywords').value = Array.isArray(s.keywords) ? s.keywords.join('\n') : s.keywords;
   $('dedupe').checked = s.dedupe;
   $('exclude_creators').checked = s.exclude_creators;
   $('creator_followers').value = s.creator_followers;
@@ -609,49 +713,102 @@ function fillForm(s) {
   $('duration').value = s.duration_minutes;
   $('repeat').checked = s.repeat;
   $('account_rest').checked = s.account_rest;
+  const [low, high] = p.rest_range;
+  Object.assign($('rest_after'), { min: low, max: high, step: p.unit === '页' ? 10 : 50 });
   $('rest_after').value = s.rest_after;
-  $('rest_hours').value = String(s.rest_hours);
+  const hours = $('rest_hours');
+  hours.replaceChildren();
+  for (let h = 1; h <= 10; h += 1) {
+    hours.append(new Option(`${h} 小时${h === p.rest[1] ? '（推荐）' : ''}`, String(h)));
+  }
+  hours.value = String(s.rest_hours);
   $('download_images').checked = s.download_images;
-  $('image_dir').value = s.image_dir;
   $('comments').checked = s.comments;
   $('comment_limit').value = s.comment_limit;
   $('author_profile').checked = s.author_profile;
-  const radio = document.querySelector(`input[name="storage"][value="${s.storage}"]`);
-  if (radio) radio.checked = true;
-  $('data_dir').value = s.data_dir;
-  $('mongo_uri').value = s.mongo_uri;
   $('mongo_collection').value = s.mongo_collection;
-  setDirty(false);
+  const c = ui.draft;
+  const radio = document.querySelector(`input[name="storage"][value="${c.storage}"]`);
+  if (radio) radio.checked = true;
+  $('data_dir').value = c.data_dir;
+  $('image_dir').value = c.image_dir;
+  $('mongo_uri').value = c.mongo_uri;
+  platformTexts(p);
   syncForm();
 }
-function joinPath(base, name) {
+function joinPath(base, ...names) {
   if (!base) return '';
-  const sep = ui.data && ui.data.platform === 'windows' ? '\\' : '/';
-  return base.replace(/[\\/]+$/, '') + sep + name;
+  const sep = ui.data && ui.data.os === 'windows' ? '\\' : '/';
+  return [base.replace(/[\\/]+$/, ''), ...names].join(sep);
 }
+// Texts that depend only on the platform shown.
+function platformTexts(p) {
+  const t = TEXT[p.key];
+  const card = p.unit === '页';
+  $('dedupeHint').textContent = `跳过以前采过的${p.item}。关闭后会重新采集，并用最新数据覆盖原记录`;
+  $('creatorHint').textContent = `不采粉丝多的作者发的${p.item}`;
+  [$('enterpriseLabel').textContent, $('enterpriseHint').textContent] = t.enterprise;
+  [$('officialLabel').textContent, $('officialHint').textContent] = t.official;
+  $('intervalUnit').textContent = card ? '秒读取 1 页搜索结果（每页约 20 条）' : `秒采集 1 条`;
+  $('restVerb').textContent = '每' + p.batch_verb;
+  $('restUnit').textContent = p.unit + '，休息';
+  $('restRange').textContent = `每批 ${p.rest_range[0]}～${p.rest_range[1]} ${p.unit}，休息 1～10 小时`;
+  const tip = $('restTip');
+  tip.replaceChildren(t.restTip[0], el('b', null, t.restTip[1]), t.restTip[2]);
+  $('restRecommend').textContent = t.restButton;
+  $('restAccount').textContent = zh(`按这台电脑登录的${p.name}账号计数${card ? '（搜索结果页和打开的作者主页都算）' : ''}。`)
+    + '停止后再开始不会清零，账号停采满休息时长后才从 0 重新计数。';
+  $('restOffWarn').textContent = '关闭后，无论间隔多长，账号都会一直连续采集，长时间挂机更容易触发风控。'
+    + `推荐开启：每${p.batch_verb} ${p.rest[0]} ${p.unit}休息 ${p.rest[1]} 小时。`;
+  $('repeatHint').textContent = `全部关键词采完后，每 10 分钟重新搜索一次新${p.item}`;
+  [$('imagesLabel').textContent, $('imagesHint').textContent] = t.images;
+  $('imageDirLabel').textContent = p.folder ? '图片和视频保存位置' : '图片保存位置';
+  $('imageDirHint').textContent = p.folder
+    ? `留空则放在数据保存位置下的 ${p.folder}/images 文件夹；填写了则放在其中的 ${p.folder} 子文件夹。每条${p.item}一个子文件夹`
+    : '留空则放在数据保存位置下的 images 文件夹，每条笔记一个子文件夹';
+  $('commentsRow').hidden = !p.has_comments;
+  $('authorRow').hidden = !p.has_author_profile;
+  $('contentNote').hidden = p.has_comments;
+  $('contentNote').textContent = zh(`${p.name}只采集正文内容（文字、图片、视频和互动数），不采评论`);
+  $('collectionLabel').textContent = `集合名（${p.name}）`;
+  $('mongo_collection').placeholder = p.mongo_default;
+  $('collectionHint').textContent = `每个平台各用一个集合。集合不存在时自动创建，并按${p.item} ID 建唯一索引`;
+  $('statNextLabel').textContent = card ? '下一页' : '下一条';
+  $('nowLabel').textContent = p.card_mode ? '正在保存' : '正在采集';
+  $('loginTitle').textContent = zh(`${p.name}登录`);
+}
+// Texts and boxes that follow the form's values.
 function syncForm() {
+  const p = site();
+  if (!p) return;
+  const t = TEXT[p.key];
   const storage = storageValue();
   $('mongoBox').hidden = storage !== 'mongo';
-  $('fileHint').textContent = storage === 'csv'
-    ? '生成 notes.csv（笔记）和 comments.csv（评论），可直接用 Excel 或 WPS 打开'
-    : storage === 'sqlite' ? '生成 notes.sqlite3，每条笔记以完整 JSON 保存' : 'MongoDB 模式下这里只用于存放图片（未单独设置图片位置时）';
+  $('fileHint').textContent = storage === 'mongo' ? 'MongoDB 模式下这里只用于存放图片（未单独设置图片位置时）'
+    : !p.folder ? (storage === 'csv' ? '生成 notes.csv（笔记）和 comments.csv（评论），可直接用 Excel 或 WPS 打开'
+      : '生成 notes.sqlite3，每条笔记以完整 JSON 保存')
+    : storage === 'csv' ? `在其中的 ${p.folder} 文件夹生成 ${p.csv_name}，可直接用 Excel 或 WPS 打开`
+    : `在其中的 ${p.folder} 文件夹生成 ${p.sqlite_name}，每条${p.item}以完整 JSON 保存`;
   $('imageBox').hidden = !$('download_images').checked;
-  $('commentBox').hidden = !$('comments').checked;
+  $('commentBox').hidden = !p.has_comments || !$('comments').checked;
   $('creatorBox').hidden = !$('exclude_creators').checked;
-  $('screenHint').hidden = !['exclude_creators', 'exclude_enterprise', 'exclude_official'].some((id) => $(id).checked);
+  const form = readPlatform();
+  $('screenHint').hidden = !(form.exclude_creators || form.exclude_enterprise || form.exclude_official);
+  $('screenHint').textContent = t.screen(form);
   const fans = number('creator_followers');
   $('creatorRate').textContent = fans && fans >= 10000 ? `即 ${+(fans / 10000).toFixed(2)} 万` : '';
-  $('image_dir').placeholder = '默认：' + joinPath($('data_dir').value.trim(), 'images');
+  const dataDir = $('data_dir').value.trim();
+  $('image_dir').placeholder = '默认：' + (p.folder ? joinPath(dataDir, p.folder, 'images') : joinPath(dataDir, 'images'));
   const interval = $('interval').valueAsNumber;
-  const safe = ui.data ? ui.data.limits.safe_interval : 60;
-  $('intervalWarn').hidden = !(Number.isFinite(interval) && interval < safe);
+  $('intervalWarn').hidden = !(Number.isFinite(interval) && interval < p.safe_interval);
+  $('intervalWarn').textContent = zh(`间隔低于 ${minutesText(p.safe_interval)}，可能触发${p.name}风控（${t.risk}）。`)
+    + `建议保持默认的 ${p.interval} 秒。`;
   $('intervalRate').textContent = Number.isFinite(interval) && interval > 0
-    ? `（约每小时 ${Math.round(3600 / interval)} 条）` : '';
+    ? `（约每小时 ${Math.round(3600 / interval)} ${p.unit}）` : '';
   const resting = $('account_rest').checked;
   $('restBox').hidden = !resting;
   $('restOffWarn').hidden = resting;
-  $('restRecommend').hidden = number('rest_after') === REST_RECOMMENDED.after
-    && Number($('rest_hours').value) === REST_RECOMMENDED.hours;
+  $('restRecommend').hidden = number('rest_after') === p.rest[0] && Number($('rest_hours').value) === p.rest[1];
 }
 function setDirty(value) {
   ui.dirty = value;
@@ -660,24 +817,34 @@ function setDirty(value) {
   renderDirty();
 }
 function renderDirty() {
-  const running = !!(ui.data && ui.data.running);
+  const running = !!(ui.data && ui.data.running && Object.values(ui.data.running).some(Boolean));
   $('dirtyNote').textContent = !ui.dirty ? '设置已保存'
-    : running ? '有未保存的修改（当前任务不受影响，下一轮采集才生效）' : '有未保存的修改（开始采集时会自动保存）';
+    : running ? '有未保存的修改（正在运行的任务不受影响，下一轮采集才生效）' : '有未保存的修改（开始采集时会自动保存）';
 }
 function folderValue(id) {
   const input = $(id);
   return input.value.trim() || input.placeholder.replace(/^默认：/, '');
 }
 
+function showTab(key) {
+  if (key === ui.tab || !site(key)) return;
+  capture();
+  ui.tab = key;
+  try { localStorage.setItem('tab', key); } catch (_) { /* private mode */ }
+  fillForm();
+  render();
+  autoProbe();
+}
+
 // ------------------------------------------------------------ rendering
 
 function setChip(node, tone, text) { node.className = 'chip ' + tone; node.textContent = text; }
 
-function thumb(item, id) {
+function thumb(item, id, key) {
   const box = el('div', 'thumb');
   if (id) box.id = id;
   const sources = [];
-  if (item && item.cover_file) sources.push('/api/thumb/' + item.note_id);
+  if (item && item.cover_file) sources.push(`/api/thumb/${key}/${encodeURIComponent(item.id)}`);
   if (item && item.cover_url) sources.push(item.cover_url);
   if (!sources.length) { box.classList.add('empty'); return box; }
   const img = new Image();
@@ -695,16 +862,33 @@ function thumb(item, id) {
   return box;
 }
 
+// A run's badge: [label, tone].
+function runBadge(d, key) {
+  const run = d.runs[key];
+  if (run && d.running[key]) return [PHASES[run.phase] || '运行中', WAITING.includes(run.phase) ? 'wait' : 'live'];
+  if (run) return run.result_level === 'error' ? ['已停止', 'err'] : ['已结束', 'done'];
+  return ['空闲', ''];
+}
+
+// The server reads this page from disk on every load but its own code only at start: after an
+// update, a console still running from before serves this page with data it cannot use.
+function staleServer(d) {
+  return !d.platforms || !d.settings || !d.settings.platforms || !d.runs;
+}
+
 function render() {
   const d = ui.data;
   if (!d) return;
   $('version').textContent = 'v' + d.version;
-  // The server reads this page from disk on every load but its own code only at start: after an
-  // update, a console still running from before serves this page and drops settings it lacks.
-  const stale = Object.keys(readForm()).some((key) => !(key in d.settings));
+  const stale = staleServer(d) || (ui.draft && ui.tab
+    && Object.keys(readPlatform()).some((key) => !(key in d.settings.platforms[ui.tab])));
   $('staleBanner').hidden = !stale;
   $('staleVersion').textContent = stale ? `（v${d.version}）` : '';
   $('lanUrl').textContent = d.lan_urls.length ? ` · 局域网访问 ${d.lan_urls.join(' 或 ')}` : '';
+  $('main').hidden = staleServer(d);
+  $('tabs').hidden = staleServer(d);
+  if (staleServer(d)) return;
+  renderTabs(d);
   renderEgo(d);
   renderDirty();
   renderRun(d);
@@ -714,60 +898,76 @@ function render() {
   renderLog(d);
 }
 
+function renderTabs(d) {
+  const states = d.platforms.map((p) => [p.key, ...runBadge(d, p.key)]);
+  const key = ui.tab + JSON.stringify(states);
+  if (key === ui.tabsKey) return;
+  ui.tabsKey = key;
+  const nav = $('tabs');
+  nav.replaceChildren();
+  for (const [name, label, tone] of states) {
+    const button = el('button', 'tab');
+    button.type = 'button';
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-selected', String(name === ui.tab));
+    button.append(el('span', 'dot ' + tone), siteName(name), el('small', null, label));
+    button.onclick = () => showTab(name);
+    nav.append(button);
+  }
+}
+
 // The account's batch under the saved settings; the count survives stopping and starting.
 function renderRest(d) {
-  const r = d.rest;
+  const r = d.rest[ui.tab];
+  const p = site();
   $('restStatus').textContent = !r ? ''
-    : r.until && r.until > serverNow() ? `当前账号正在休息（本批已采 ${r.count} 条），${dateTime(r.until)} 后继续采集`
-    : `当前账号本批已采 ${r.cap ? `${r.count} / ${r.cap}` : r.count} 条`;
+    : r.until && r.until > serverNow() ? `当前账号正在休息（本批已${p.batch_word} ${r.count} ${p.unit}），${dateTime(r.until)} 后继续采集`
+    : `当前账号本批已${p.batch_word} ${r.cap ? `${r.count} / ${r.cap}` : r.count} ${p.unit}`;
 }
 
 function renderEgo(d) {
+  const p = site();
   const installed = d.ego.installed;
   setChip($('egoChip'), installed ? 'ok' : 'err', installed ? 'ego lite 已安装' : '未安装 ego lite');
   $('egoChip').title = installed ? d.ego.path : '';
   $('egoBanner').hidden = installed;
   $('egoDownload').href = d.ego.download_url;
-  $('egoHint').textContent = d.platform === 'windows'
+  $('egoHint').textContent = d.os === 'windows'
     ? '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。仍检测不到时，点右上角「退出程序」，再重新运行 start.bat。'
     : '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。';
-  if (ui.login) setChip($('loginChip'), ui.login.code === 'ok' ? 'ok' : 'warn', ui.login.code === 'ok' ? '小红书已登录' : '小红书未登录');
-  else setChip($('loginChip'), '', '登录状态未检查');
+  const login = ui.logins[ui.tab];
+  if (login) setChip($('loginChip'), login.code === 'ok' ? 'ok' : 'warn', zh(p.name + (login.code === 'ok' ? '已登录' : '未登录')));
+  else setChip($('loginChip'), '', zh(p.name + '登录状态未检查'));
+  $('loginText').textContent = ui.loginTexts[ui.tab] || TEXT[ui.tab].login;
   $('loginOpen').disabled = !installed;
-  $('loginProbe').disabled = !installed || d.running;
+  $('loginProbe').disabled = !installed || d.running[ui.tab];
 }
 
 function renderRun(d) {
-  const run = d.run;
-  const running = d.running;
+  const p = site();
+  const run = d.runs[ui.tab] || null;
+  const running = !!d.running[ui.tab];
   const button = $('startStop');
   button.textContent = running ? '停止采集' : '开始采集';
   button.className = 'btn large ' + (running ? 'stop' : 'primary');
   button.disabled = !running && !d.ego.installed;
   $('startHint').textContent = !running && !d.ego.installed ? '需要先安装 ego lite' : '';
-  $('restartBox').hidden = !d.restart_needed;
+  $('restartBox').hidden = !d.restart_needed[ui.tab];
 
-  let label = '空闲', tone = '', message = '填好关键词后点「开始采集」';
-  if (run && running) {
-    label = PHASES[run.phase] || '运行中';
-    tone = WAITING.includes(run.phase) ? 'wait' : 'live';
-    message = run.message || '';
-  } else if (run) {
-    const failed = run.result_level === 'error';
-    label = failed ? '已停止' : '已结束';
-    tone = failed ? 'err' : 'done';
-    message = run.result || '';
-  }
+  const [label, tone] = runBadge(d, ui.tab);
+  const message = run ? (running ? run.message || '' : run.result || '') : zh(`填好${p.name}的关键词后点「开始采集」`);
   $('phase').className = 'badge ' + tone;
   $('phase').textContent = label;
   $('runMessage').textContent = message;
 
   $('statSaved').textContent = run ? (run.target ? `${run.saved} / ${run.target}` : String(run.saved)) : '0';
-  const total = running && run && run.total !== null ? run.total : d.count.value;
-  $('statTotal').textContent = total === null || total === undefined ? (d.count.busy ? '…' : '—') : String(total);
+  const count = d.counts[ui.tab];
+  const total = running && run && run.total !== null ? run.total : count.value;
+  $('statTotal').textContent = total === null || total === undefined ? (count.busy ? '…' : '—') : String(total);
 
   $('runDetail').textContent = run ? [
     run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
+    run.pages ? `已读 ${run.pages} 页` : '',
     run.batch_cap ? `账号本批 ${run.batch}/${run.batch_cap}` : '',
     `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
     run.excluded ? `排除 ${run.excluded}` : '',
@@ -776,66 +976,75 @@ function renderRun(d) {
     run.storage ? `保存到 ${run.storage}` : '',
   ].filter(Boolean).join(' · ') : '';
 
-  renderNow(d);
-  renderRecent(run);
+  renderNow(d, p, run, running);
+  renderRecent(p, run);
   tick();
 }
 
-function renderNow(d) {
-  const run = d.run;
-  const current = d.running && run ? run.current : null;
+function typeLabel(key, type) {
+  if (!type) return '';
+  if (key === 'xhs') return type === 'video' ? '视频' : '图文';
+  return TYPES[type] || '';
+}
+
+function renderNow(d, p, run, running) {
+  const current = running && run ? run.current : null;
   $('nowCard').hidden = !current;
   $('nowIdle').hidden = !!current;
   if (!current) {
     ui.nowKey = null;
-    if (!d.running) $('nowIdle').textContent = run ? '本次采集已结束，结果见下方「最近采集」和运行日志' : '开始采集后，这里会显示正在采集的笔记';
-    else if (!WAITING.includes(run.phase)) $('nowIdle').textContent = run.message || '准备中…';
+    if (!running) {
+      $('nowIdle').textContent = run ? '本次采集已结束，结果见下方「最近采集」和运行日志'
+        : `开始采集后，这里会显示正在${p.card_mode ? '保存' : '采集'}的${p.item}`;
+    } else if (!WAITING.includes(run.phase)) $('nowIdle').textContent = run.message || '准备中…';
     return;
   }
-  const key = `${current.note_id}|${current.cover_file ? 1 : 0}|${current.cover_url || ''}`;
+  const key = `${ui.tab}|${current.id}|${current.cover_file ? 1 : 0}|${current.cover_url || ''}`;
   if (key !== ui.nowKey) {
     ui.nowKey = key;
-    $('nowThumb').replaceWith(thumb(current, 'nowThumb'));
+    $('nowThumb').replaceWith(thumb(current, 'nowThumb', ui.tab));
   }
-  $('nowTitle').textContent = current.title || '正在读取笔记…';
+  $('nowTitle').textContent = current.title || `正在读取${p.item}…`;
   $('nowTitle').href = current.url;
-  $('nowMeta').textContent = [current.author, current.type === 'video' ? '视频' : current.type ? '图文' : ''].filter(Boolean).join(' · ');
+  $('nowMeta').textContent = [current.author, typeLabel(ui.tab, current.type)].filter(Boolean).join(' · ');
   $('nowStep').textContent = current.step || '';
 }
 
-function renderRecent(run) {
+function renderRecent(p, run) {
   const items = run ? run.recent : [];
-  const key = items.map((item) => item.note_id + (item.cover_file ? '+' : '')).join(',');
+  const key = ui.tab + ':' + items.map((item) => item.id + (item.cover_file ? '+' : '')).join(',');
   if (key === ui.recentKey) return;
   ui.recentKey = key;
   const list = $('recent');
   list.replaceChildren();
-  if (!items.length) { list.append(el('li', 'empty-row', '还没有采集到笔记')); return; }
+  if (!items.length) { list.append(el('li', 'empty-row', `还没有采集到${p.item}`)); return; }
   for (const item of items) {
     const row = el('li', 'item');
     const body = el('div', 'item-body');
-    const link = el('a', 'item-title', item.title || item.note_id);
+    const link = el('a', 'item-title', item.title || item.id);
     link.href = item.url;
     link.target = '_blank';
     link.rel = 'noreferrer';
     const images = run.image_dir ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
-    body.append(link, el('div', 'item-meta', [item.author, images, item.comments ? `评论 ${item.comments}` : '',
+    const videos = !item.video_total ? '' : run.image_dir ? `视频 ${item.videos}/${item.video_total}` : `${item.video_total} 个视频`;
+    body.append(link, el('div', 'item-meta', [item.author, images, videos, item.comments ? `评论 ${item.comments}` : '',
       item.updated ? '已覆盖旧记录' : '', clock(item.at)].filter(Boolean).join(' · ')));
-    row.append(thumb(item), body);
+    row.append(thumb(item, null, ui.tab), body);
     list.append(row);
   }
 }
 
 function renderCount(d) {
-  const run = d.run;
+  const p = site();
+  const run = d.runs[ui.tab];
   // While collecting, the run's own figure is current; the stored count dates from before it.
-  const count = d.running && run && run.total !== null
-    ? { value: run.total, storage: run.storage, busy: false, error: null } : d.count;
+  const count = d.running[ui.tab] && run && run.total !== null
+    ? { value: run.total, storage: run.storage, busy: false, error: null } : d.counts[ui.tab];
   const line = $('countLine');
   line.className = 'note' + (count.error ? ' bad' : '');
   line.textContent = count.busy ? '正在读取已保存的数量…'
     : count.error ? '无法读取：' + count.error
-    : count.value !== null ? `已保存 ${count.value} 条笔记 · ${count.storage}` : '';
+    : count.value !== null ? `已保存 ${count.value} 条${p.item} · ${count.storage}` : '';
 }
 
 function renderJobs(d) {
@@ -849,7 +1058,7 @@ function renderJobs(d) {
     const limits = [job.max_notes ? `最多 ${job.max_notes} 条` : '', job.duration_minutes ? `运行 ${job.duration_minutes} 分钟` : '']
       .filter(Boolean).join('，');
     const row = el('li', 'job');
-    row.append(el('span', null, `${dateTime(job.at)} · ${job.keywords.join('、')}${limits ? ' · ' + limits : ''}`));
+    row.append(el('span', null, `${siteName(job.platform)} · ${dateTime(job.at)} · ${job.keywords.join('、')}${limits ? ' · ' + limits : ''}`));
     const cancel = el('button', 'btn small', '取消');
     cancel.type = 'button';
     cancel.onclick = () => busy(cancel, async () => { await api('/api/schedule/cancel', { id: job.id }); await refresh(); });
@@ -859,9 +1068,11 @@ function renderJobs(d) {
 }
 
 function renderLog(d) {
-  const entries = [...(d.run ? d.run.log : []), ...d.notices].sort((a, b) => a.t - b.t);
+  const run = d.runs[ui.tab];
+  const notices = d.notices.filter((notice) => !notice.platform || notice.platform === ui.tab);
+  const entries = [...(run ? run.log : []), ...notices].sort((a, b) => a.t - b.t);
   const last = entries.length ? entries[entries.length - 1] : null;
-  const key = `${entries.length}:${last ? last.t + last.text : ''}`;
+  const key = `${ui.tab}:${entries.length}:${last ? last.t + last.text : ''}`;
   if (key === ui.logKey) return;
   ui.logKey = key;
   const list = $('log');
@@ -877,8 +1088,10 @@ function renderLog(d) {
 // Runs every second so countdowns move between polls.
 function tick() {
   const d = ui.data;
-  if (!d) return;
-  const run = d.run;
+  if (!d || staleServer(d)) return;
+  const p = site();
+  const run = d.runs[ui.tab];
+  const running = !!d.running[ui.tab];
   if (!run) {
     $('statElapsed').textContent = '—';
     $('statNext').textContent = '—';
@@ -887,13 +1100,13 @@ function tick() {
   }
   const end = run.ended_at || serverNow();
   $('statElapsed').textContent = duration(end - run.started_at);
-  const next = d.running && run.next_at ? Math.max(0, Math.round(run.next_at - serverNow())) : null;
-  $('statNext').textContent = next !== null ? countdown(next) : d.running && run.phase === 'collecting' ? '进行中' : '—';
-  if (d.running && run.phase === 'resting' && next !== null) {
+  const next = running && run.next_at ? Math.max(0, Math.round(run.next_at - serverNow())) : null;
+  $('statNext').textContent = next !== null ? countdown(next) : running && run.phase === 'collecting' ? '进行中' : '—';
+  if (running && run.phase === 'resting' && next !== null) {
     $('nowIdle').textContent = `${run.message}，还剩 ${countdown(next)}，到点自动继续`;
-  } else if (d.running && run.phase === 'waiting' && next !== null) {
+  } else if (running && run.phase === 'waiting' && next !== null) {
     $('nowIdle').textContent = run.message && run.message.startsWith('按采集间隔')
-      ? `等待采集间隔，${next} 秒后采集下一条` : `${run.message}（${countdown(next)}）`;
+      ? `等待采集间隔，${next} 秒后${p.next_text}` : `${run.message}（${countdown(next)}）`;
   }
   let ratio = null, text = '';
   if (run.target) {
@@ -918,15 +1131,15 @@ async function refresh() {
     ui.offset = data.now - Date.now() / 1000;
     ui.data = data;
     $('offline').hidden = true;
-    if (!ui.loaded) {
+    if (!ui.loaded && !staleServer(data)) {
       ui.loaded = true;
-      fillForm(data.settings);
+      let saved = null;
+      try { saved = localStorage.getItem('tab'); } catch (_) { /* private mode */ }
+      ui.tab = data.platforms.some((p) => p.key === saved) ? saved : data.platforms[0].key;
+      loadSettings(data.settings);
     }
     render();
-    if (!ui.probed && data.ego.installed && !data.running) {
-      ui.probed = true;
-      probeLogin(true);
-    }
+    autoProbe();
   } catch (error) {
     $('offline').hidden = ui.quit;
   }
@@ -935,19 +1148,31 @@ function loop() {
   clearTimeout(ui.timer);
   if (ui.quit) return;
   refresh().finally(() => {
-    if (!ui.quit) ui.timer = setTimeout(loop, ui.data && ui.data.running ? 1500 : 4000);
+    const running = ui.data && ui.data.running && Object.values(ui.data.running).some(Boolean);
+    if (!ui.quit) ui.timer = setTimeout(loop, running ? 1500 : 4000);
   });
 }
 
-async function probeLogin(silent) {
-  $('loginText').textContent = '正在检查（会在 ego lite 中打开小红书首页）…';
+// Check the login of the platform shown once, without taking its login page from the user.
+function autoProbe() {
+  const d = ui.data;
+  const key = ui.tab;
+  if (!d || !key || staleServer(d) || ui.probed[key] || !d.ego.installed || d.running[key]) return;
+  ui.probed[key] = true;
+  probeLogin(key, true);
+}
+
+async function probeLogin(key, silent) {
+  ui.loginTexts[key] = zh(`正在检查（会在 ego lite 中打开${siteName(key)}首页）…`);
+  render();
   try {
-    const result = silent ? await api('/api/ego/login', { silent: true }) : await claimable('/api/ego/login', {});
-    ui.login = { code: result.login, text: result.message };
-    $('loginText').textContent = result.message;
+    const body = { platform: key };
+    const result = silent ? await api('/api/ego/login', { ...body, silent: true }) : await claimable('/api/ego/login', body);
+    ui.logins[key] = { code: result.login, text: result.message };
+    ui.loginTexts[key] = result.message;
   } catch (error) {
-    ui.login = null;
-    $('loginText').textContent = error.message;
+    ui.logins[key] = null;
+    ui.loginTexts[key] = error.message;
     if (!silent) toast(error.message, 'error');
   }
   render();
@@ -956,53 +1181,59 @@ async function probeLogin(silent) {
 // ------------------------------------------------------------ actions
 
 for (const input of document.querySelectorAll('[data-setting]')) {
-  const edited = () => { setDirty(true); syncForm(); };
+  const edited = () => { setDirty(true); capture(); syncForm(); };
   input.addEventListener('input', edited);
   input.addEventListener('change', edited);
 }
 
-async function stopRun(message = '正在停止，当前步骤结束后退出') {
-  await api('/api/stop', {});
+async function stopRun(key, message = '正在停止，当前步骤结束后退出') {
+  await api('/api/stop', { platform: key });
   toast(message);
   await refresh();
 }
-const RESTART_STOPPED = '正在停止当前任务。停下后点「开始采集」，按新设置开始下一轮';
+const RESTART_STOPPED = '正在停止。停下后点「开始采集」，按新设置开始下一轮';
 
 $('save').onclick = () => busy($('save'), async () => {
-  const result = await api('/api/settings', readForm());
-  fillForm(result.settings);
+  const result = await api('/api/settings', draftSettings());
+  loadSettings(result.settings);
   await refresh();
-  if (!result.restart_needed) { toast('设置已保存', 'ok'); return; }
-  // The running task keeps the settings it started with; say so right away.
-  if (confirm('设置已保存，但正在进行的采集任务仍按开始时的设置运行，新设置不会中途生效。\n\n'
+  const restart = Object.keys(result.restart_needed).filter((key) => result.restart_needed[key]);
+  if (!restart.length) { toast('设置已保存', 'ok'); return; }
+  // A running task keeps the settings it started with; say so right away.
+  const names = restart.map(siteName).join('、');
+  if (confirm(zh(`设置已保存，但正在进行的${names}采集任务仍按开始时的设置运行，新设置不会中途生效。\n\n`)
     + '请先停止当前任务，再开始下一轮采集。\n\n现在停止当前任务吗？')) {
-    if (ui.data && ui.data.running) await stopRun(RESTART_STOPPED);
+    for (const key of restart) {
+      if (ui.data && ui.data.running[key]) await stopRun(key, RESTART_STOPPED);
+    }
   } else toast('设置已保存，停止当前任务并重新开始采集后生效');
 });
 
-$('restartStop').onclick = () => busy($('restartStop'), () => stopRun(RESTART_STOPPED));
+$('restartStop').onclick = () => busy($('restartStop'), () => stopRun(ui.tab, RESTART_STOPPED));
 
 $('startStop').onclick = () => busy($('startStop'), async () => {
-  if (ui.data && ui.data.running) {
-    await stopRun();
+  const key = ui.tab;
+  const p = site(key);
+  if (ui.data && ui.data.running[key]) {
+    await stopRun(key);
     return;
   }
-  const form = readForm();
-  const safe = ui.data ? ui.data.limits.safe_interval : 60;
-  if (form.interval_seconds !== null && form.interval_seconds < safe && !confirm(
-    `采集间隔是 ${form.interval_seconds} 秒，低于 1 分钟。\n\n采集过快可能触发小红书风控：出现滑块验证、搜索受限，严重时账号会被限制。\n\n确定用这个速度开始吗？`)) return;
-  await claimable('/api/start', form);
+  const settings = draftSettings();
+  const interval = settings.platforms[key].interval_seconds;
+  if (interval !== null && interval < p.safe_interval && !confirm(
+    zh(`采集间隔是 ${interval} 秒，低于 ${minutesText(p.safe_interval)}。\n\n采集过快可能触发${p.name}风控：${TEXT[key].risk}。\n\n确定用这个速度开始吗？`))) return;
+  await claimable('/api/start', { platform: key, settings });
   await refresh();
-  if (ui.data) fillForm(ui.data.settings);
-  const rest = ui.data && ui.data.rest;
+  if (ui.data) loadSettings(ui.data.settings);
+  const rest = ui.data && ui.data.rest[key];
   toast(rest && rest.until && rest.until > serverNow()
-    ? `已开始。当前账号还在休息，${dateTime(rest.until)} 后自动开始采集` : '已开始采集', 'ok');
+    ? `已开始。当前账号还在休息，${dateTime(rest.until)} 后自动开始采集` : zh(`已开始采集${p.name}`), 'ok');
 });
 
 // The program runs in the background without a window, so quitting happens here.
 $('quit').onclick = () => busy($('quit'), async () => {
-  const running = ui.data && ui.data.running;
-  if (!confirm((running ? '正在采集，退出会先停止采集。\n\n' : '')
+  const running = ui.data && ui.data.running && Object.values(ui.data.running).some(Boolean);
+  if (!confirm((running ? '正在采集，退出会先停止所有采集任务。\n\n' : '')
     + '退出后控制台也会关闭，要在运行本程序的电脑上重新双击启动脚本才能再次使用。\n\n确定退出程序吗？')) return;
   toast(running ? '正在停止采集并退出…' : '正在退出…');
   await api('/api/quit', {});
@@ -1015,9 +1246,11 @@ $('quit').onclick = () => busy($('quit'), async () => {
 });
 
 $('restRecommend').onclick = () => {
-  $('rest_after').value = REST_RECOMMENDED.after;
-  $('rest_hours').value = String(REST_RECOMMENDED.hours);
+  const p = site();
+  $('rest_after').value = p.rest[0];
+  $('rest_hours').value = String(p.rest[1]);
   setDirty(true);
+  capture();
   syncForm();
 };
 
@@ -1030,13 +1263,14 @@ $('egoRecheck').onclick = () => busy($('egoRecheck'), async () => {
 });
 
 $('loginOpen').onclick = () => busy($('loginOpen'), async () => {
-  const result = await claimable('/api/ego/open', {});
-  $('loginText').textContent = result.message;
+  const key = ui.tab;
+  const result = await claimable('/api/ego/open', { platform: key });
+  ui.loginTexts[key] = result.message;
 });
-$('loginProbe').onclick = () => busy($('loginProbe'), () => probeLogin(false));
+$('loginProbe').onclick = () => busy($('loginProbe'), () => probeLogin(ui.tab, false));
 
 $('mongoTest').onclick = () => busy($('mongoTest'), async () => {
-  const result = await api('/api/storage/test', { ...readForm(), storage: 'mongo' });
+  const result = await api('/api/storage/test', { platform: ui.tab, settings: { ...draftSettings(), storage: 'mongo' } });
   toast(`连接成功：${result.storage}，已有 ${result.count} 条（集合不存在时已自动创建）`, 'ok');
 });
 
@@ -1047,6 +1281,7 @@ for (const button of document.querySelectorAll('[data-pick]')) {
     if (result.path) {
       $(button.dataset.pick).value = result.path;
       setDirty(true);
+      capture();
       syncForm();
     }
   });
@@ -1059,8 +1294,8 @@ for (const button of document.querySelectorAll('[data-open]')) {
 $('addJob').onclick = () => busy($('addJob'), async () => {
   const at = new Date($('when').value).getTime() / 1000;
   if (!Number.isFinite(at)) throw new Error('请先选择启动时间');
-  await api('/api/schedule/add', { at: Math.floor(at), settings: readForm() });
-  toast('已添加定时任务', 'ok');
+  await api('/api/schedule/add', { at: Math.floor(at), platform: ui.tab, settings: draftSettings() });
+  toast(zh(`已添加${site().name}定时任务`), 'ok');
   await refresh();
 });
 

@@ -1,22 +1,25 @@
-"""Collector settings: defaults, validation, and settings.json in the app folder."""
+"""Collector settings: defaults, validation, and settings.json in the app folder.
+
+Storage settings are shared; everything about what and how fast to collect is kept per platform:
+{'storage', 'data_dir', 'image_dir', 'mongo_uri', 'platforms': {'xhs': {...}, 'weibo': {...}, ...}}.
+A run gets one platform's flat view (run_settings), with 'platform' set to its key.
+Files of versions before 3.0 held only Xiaohongshu's settings, flat; load() moves them into place.
+"""
 import json
 import os
 import re
 import tempfile
 from pathlib import Path
 
+from . import platforms
 from .paths import app_dir, default_data_dir
 
 STORAGES = ('csv', 'sqlite', 'mongo')
-MIN_INTERVAL = 10       # seconds between two notes; hard floor
-SAFE_INTERVAL = 60      # below this the console warns about platform risk control
+COMMON = ('storage', 'data_dir', 'image_dir', 'mongo_uri')
+MIN_INTERVAL = 10       # seconds between two posts (or result pages); hard floor
 MAX_COMMENTS = 200
 MAX_KEYWORDS = 100
-# Account rest: after a batch of notes the account pauses for some hours, whatever the interval.
-# 500 notes + 5 hours is what long use showed to be very safe; it is the default and the advice.
-REST_AFTER = (100, 500)     # notes per batch
 REST_HOURS = (1, 10)
-RECOMMENDED_REST = (500, 5)
 # Excluding creators (达人): authors with at least this many followers.
 CREATOR_FOLLOWERS = (1, 100_000_000)
 DEFAULT_CREATOR_FOLLOWERS = 10_000
@@ -26,8 +29,7 @@ class SettingsError(ValueError):
     """Invalid user input. The message is shown to the user as is."""
 
 
-def defaults():
-    # Order matters to load(): the MongoDB fields are checked before `storage` selects them.
+def platform_defaults(platform):
     return {
         'keywords': [],
         'dedupe': True,
@@ -35,30 +37,53 @@ def defaults():
         'creator_followers': DEFAULT_CREATOR_FOLLOWERS,
         'exclude_enterprise': False,
         'exclude_official': False,
-        'interval_seconds': SAFE_INTERVAL,
+        'interval_seconds': platform.interval,
         'max_notes': 0,
         'duration_minutes': 0,
         'repeat': False,
         'account_rest': True,
-        'rest_after': RECOMMENDED_REST[0],
-        'rest_hours': RECOMMENDED_REST[1],
+        'rest_after': platform.rest[0],
+        'rest_hours': platform.rest[1],
         'download_images': True,
         'comments': False,
         'comment_limit': 50,
         'author_profile': False,
-        'data_dir': str(default_data_dir()),
-        'image_dir': '',
-        'mongo_uri': 'mongodb://127.0.0.1:27017/xhs',
-        'mongo_collection': 'xhs_notes',
-        'storage': 'csv',
+        'mongo_collection': platform.mongo_default,
     }
 
 
-def image_folder(settings) -> Path:
-    """An empty image_dir means `<data_dir>/images`."""
-    if settings['image_dir']:
-        return Path(settings['image_dir'])
-    return Path(settings['data_dir']) / 'images'
+def defaults():
+    return {
+        'storage': 'csv',
+        'data_dir': str(default_data_dir()),
+        'image_dir': '',
+        'mongo_uri': 'mongodb://127.0.0.1:27017/xhs',
+        'platforms': {key: platform_defaults(platforms.PLATFORMS[key]) for key in platforms.ORDER},
+    }
+
+
+def run_settings(settings, key):
+    """One platform's settings for a run, flat, with the shared ones and 'platform' added."""
+    flat = dict(settings['platforms'][key])
+    flat.update({name: settings[name] for name in COMMON})
+    flat['platform'] = key
+    return flat
+
+
+def data_folder(run) -> Path:
+    """Where a run's data files go: the data folder, or the platform's folder inside it."""
+    folder = platforms.get(run['platform']).folder
+    root = Path(run['data_dir'])
+    return root / folder if folder else root
+
+
+def image_folder(run) -> Path:
+    """An empty image_dir means `images` in the run's data folder. Platforms with a folder of
+    their own get it inside a chosen image_dir too."""
+    if run['image_dir']:
+        folder = platforms.get(run['platform']).folder
+        return Path(run['image_dir']) / folder if folder else Path(run['image_dir'])
+    return data_folder(run) / 'images'
 
 
 def _integer(value, low, high, label):
@@ -124,14 +149,41 @@ def _collection(value):
     return name
 
 
+def _platform_values(platform, values):
+    """One platform's settings, fully checked."""
+    unit = platform.unit
+    rest_low, rest_high = platform.rest_range
+    return {
+        'keywords': parse_keywords(values['keywords']),
+        'dedupe': _flag(values['dedupe'], '去重'),
+        'exclude_creators': _flag(values['exclude_creators'], '排除达人'),
+        'creator_followers': _integer(values['creator_followers'], *CREATOR_FOLLOWERS, '达人粉丝数'),
+        'exclude_enterprise': _flag(values['exclude_enterprise'], '排除' + platform.reasons['enterprise']),
+        'exclude_official': _flag(values['exclude_official'], '排除' + platform.reasons['official']),
+        'interval_seconds': _integer(values['interval_seconds'], MIN_INTERVAL, 3600, '采集间隔（秒）'),
+        'max_notes': _integer(values['max_notes'], 0, 1000000, '采集数量上限'),
+        'duration_minutes': _integer(values['duration_minutes'], 0, 7 * 24 * 60, '运行时长（分钟）'),
+        'repeat': _flag(values['repeat'], '持续模式'),
+        'account_rest': _flag(values['account_rest'], '分批休息'),
+        'rest_after': _integer(values['rest_after'], rest_low, rest_high, f'每批{"读取页数" if unit == "页" else "采集条数"}'),
+        'rest_hours': _integer(values['rest_hours'], *REST_HOURS, '休息时长（小时）'),
+        'download_images': _flag(values['download_images'], '下载图片'),
+        # Weibo and Instagram are collected without comments or the author's profile.
+        'comments': _flag(values['comments'], '采集评论') and platform.has_comments,
+        'comment_limit': _integer(values['comment_limit'], 1, MAX_COMMENTS, f'每条{platform.item}的评论数'),
+        'author_profile': _flag(values['author_profile'], '作者主页信息') and platform.has_author_profile,
+        'mongo_collection': _collection(values['mongo_collection']),
+    }
+
+
 def validate(data, base=None):
-    """Return `base` (or the defaults) updated with the known keys of `data`, fully checked."""
+    """Return `base` (or the defaults) updated with the known keys of `data`, fully checked.
+
+    `data` has the shape of the settings; a platform it leaves out keeps its settings."""
     if not isinstance(data, dict):
         raise SettingsError('设置格式无效')
-    merged = dict(base or defaults())
-    for key in merged:
-        if key in data:
-            merged[key] = data[key]
+    base = base or defaults()
+    merged = {key: data.get(key, base[key]) for key in COMMON}
 
     storage = merged['storage']
     if storage not in STORAGES:
@@ -142,35 +194,42 @@ def validate(data, base=None):
     uri = uri.strip()
     if storage == 'mongo' and not uri.startswith(('mongodb://', 'mongodb+srv://')):
         raise SettingsError('MongoDB 连接地址应以 mongodb:// 或 mongodb+srv:// 开头')
+    given = data.get('platforms') or {}
+    if not isinstance(given, dict):
+        raise SettingsError('设置格式无效')
 
-    return {
-        'keywords': parse_keywords(merged['keywords']),
-        'dedupe': _flag(merged['dedupe'], '去重'),
-        'exclude_creators': _flag(merged['exclude_creators'], '排除达人'),
-        'creator_followers': _integer(merged['creator_followers'], *CREATOR_FOLLOWERS, '达人粉丝数'),
-        'exclude_enterprise': _flag(merged['exclude_enterprise'], '排除企业号'),
-        'exclude_official': _flag(merged['exclude_official'], '排除官方认证号'),
-        'interval_seconds': _integer(merged['interval_seconds'], MIN_INTERVAL, 3600, '采集间隔（秒）'),
-        'max_notes': _integer(merged['max_notes'], 0, 1000000, '采集数量上限'),
-        'duration_minutes': _integer(merged['duration_minutes'], 0, 7 * 24 * 60, '运行时长（分钟）'),
-        'repeat': _flag(merged['repeat'], '持续模式'),
-        'account_rest': _flag(merged['account_rest'], '分批休息'),
-        'rest_after': _integer(merged['rest_after'], *REST_AFTER, '每批采集条数'),
-        'rest_hours': _integer(merged['rest_hours'], *REST_HOURS, '休息时长（小时）'),
-        'download_images': _flag(merged['download_images'], '下载图片'),
-        'comments': _flag(merged['comments'], '采集评论'),
-        'comment_limit': _integer(merged['comment_limit'], 1, MAX_COMMENTS, '每条笔记的评论数'),
-        'author_profile': _flag(merged['author_profile'], '作者主页信息'),
+    result = {
+        'storage': storage,
         'data_dir': _folder(merged['data_dir'], '数据保存位置'),
         'image_dir': _folder(merged['image_dir'], '图片保存位置', required=False),
         'mongo_uri': uri,
-        'mongo_collection': _collection(merged['mongo_collection']),
-        'storage': storage,
+        'platforms': {},
     }
+    for key in platforms.ORDER:
+        platform = platforms.PLATFORMS[key]
+        values = dict(base['platforms'][key])
+        part = given.get(key) or {}
+        if not isinstance(part, dict):
+            raise SettingsError('设置格式无效')
+        values.update({name: part[name] for name in values if name in part})
+        try:
+            result['platforms'][key] = _platform_values(platform, values)
+        except SettingsError as exc:
+            raise SettingsError(f'{platform.name}：{exc}') from None
+    return result
 
 
 def settings_path() -> Path:
     return app_dir() / 'settings.json'
+
+
+def _upgrade(raw):
+    """A settings file from before 3.0 (Xiaohongshu only, flat) in the current shape."""
+    if 'platforms' in raw or not isinstance(raw, dict):
+        return raw
+    shared = {key: raw[key] for key in COMMON if key in raw}
+    shared['platforms'] = {'xhs': {key: value for key, value in raw.items() if key not in COMMON}}
+    return shared
 
 
 def load():
@@ -183,13 +242,24 @@ def load():
         print(f'设置文件无法读取，使用默认设置：{exc}', flush=True)
         return defaults()
     settings = defaults()
-    if isinstance(raw, dict):
-        for key in settings:
-            if key in raw:
-                try:
-                    settings = validate({key: raw[key]}, base=settings)
-                except SettingsError:
-                    pass
+    if not isinstance(raw, dict):
+        return settings
+    raw = _upgrade(raw)
+    for key in COMMON:
+        if key in raw:
+            try:
+                settings = validate({key: raw[key]}, base=settings)
+            except SettingsError:
+                pass
+    parts = raw.get('platforms') if isinstance(raw.get('platforms'), dict) else {}
+    for name, part in parts.items():
+        if name not in platforms.PLATFORMS or not isinstance(part, dict):
+            continue
+        for key, value in part.items():
+            try:
+                settings = validate({'platforms': {name: {key: value}}}, base=settings)
+            except SettingsError:
+                pass
     return settings
 
 
