@@ -66,10 +66,11 @@ def _mkdir(folder, label):
 class CsvStore(Store):
     """The platform's posts file (and comments file), UTF-8 with BOM so Excel shows Chinese correctly."""
 
-    def __init__(self, folder, platform):
+    def __init__(self, folder, platform, writable=True):
         self.folder = Path(folder)
         self.platform = platform
         self.id_field = platform.id_field
+        self.writable = writable  # false only to count the saved posts: never rewrites the files
         _mkdir(self.folder, '数据文件夹')
         self.notes_path = self.folder / platform.csv_name
         self.comments_path = self.folder / platform.comment_csv_name if platform.comment_csv_name else None
@@ -79,7 +80,8 @@ class CsvStore(Store):
                                 if self.comments_path else None)
 
     def _header(self, path, columns, load_ids=False):
-        """Append with the file's own header, so files from an older version stay aligned."""
+        """Append with the file's own header, so files from an older version stay aligned.
+        Columns a later version added go at the end of that header, once (see _add_columns)."""
         try:
             if not path.exists() or path.stat().st_size == 0:
                 return list(columns)
@@ -93,9 +95,23 @@ class CsvStore(Store):
                     for row in reader:
                         if len(row) > index and row[index]:
                             self.ids.add(row[index])
-                return header
         except (OSError, csv.Error, UnicodeDecodeError) as exc:
             raise self._read_error(path, exc) from None
+        missing = [column for column in columns if column not in header]
+        if missing and self.writable and self.id_field in header:
+            self._add_columns(path, missing)
+            header += missing
+        return header
+
+    def _add_columns(self, path, missing):
+        """Rewrite the file with `missing` as new empty columns at the end."""
+        def write(reader, out):
+            writer = csv.writer(out)
+            header = next(reader)
+            width = len(header) + len(missing)
+            writer.writerow(header + missing)
+            writer.writerows(row + [''] * (width - len(row)) if len(row) < width else row for row in reader)
+        self._rewrite(path, write)
 
     def describe(self):
         return f'CSV · {self.folder}'
@@ -176,17 +192,24 @@ class CsvStore(Store):
             if rows:
                 self._append(path, columns, rows)
             return
+
+        def write(reader, out):
+            writer = csv.writer(out)
+            header = next(reader)
+            index = header.index(self.id_field)
+            writer.writerow(header)
+            writer.writerows(row for row in reader if len(row) <= index or row[index] != note_id)
+            csv.DictWriter(out, fieldnames=columns, restval='', extrasaction='ignore').writerows(rows)
+        self._rewrite(path, write)
+
+    def _rewrite(self, path, write):
+        """Replace the file with what `write(csv reader of the file, output stream)` writes."""
         fd, temp = tempfile.mkstemp(prefix=f'.{path.stem}-', suffix='.csv', dir=self.folder)
         try:
             try:
                 with os.fdopen(fd, 'w', encoding='utf-8-sig', newline='') as out, \
                         path.open(encoding='utf-8-sig', newline='') as stream:
-                    reader, writer = csv.reader(stream), csv.writer(out)
-                    header = next(reader)
-                    index = header.index(self.id_field)
-                    writer.writerow(header)
-                    writer.writerows(row for row in reader if len(row) <= index or row[index] != note_id)
-                    csv.DictWriter(out, fieldnames=columns, restval='', extrasaction='ignore').writerows(rows)
+                    write(csv.reader(stream), out)
                 shutil.copymode(path, temp)  # mkstemp makes the file private; keep the original's mode
             except UnicodeDecodeError as exc:
                 raise self._read_error(path, exc) from None
@@ -370,19 +393,20 @@ def count_saved(run):
         name = platform.csv_name if kind == 'csv' else platform.sqlite_name
         if not (folder / name).exists():
             return 0, f'CSV · {folder}' if kind == 'csv' else f'SQLite · {folder / name}'
-    store = open_store(run)
+    store = open_store(run, writable=False)
     try:
         return store.count(), store.describe()
     finally:
         store.close()
 
 
-def open_store(run):
-    """The store for a run's settings (see settings.run_settings)."""
+def open_store(run, writable=True):
+    """The store for a run's settings (see settings.run_settings). Without `writable` it is
+    opened only to count: a CSV file from an older version keeps its columns as they are."""
     platform = platforms.get(run['platform'])
     kind = run['storage']
     if kind == 'csv':
-        return CsvStore(data_folder(run), platform)
+        return CsvStore(data_folder(run), platform, writable)
     if kind == 'sqlite':
         return SqliteStore(data_folder(run), platform)
     if kind == 'mongo':

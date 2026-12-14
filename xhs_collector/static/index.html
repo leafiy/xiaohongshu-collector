@@ -372,6 +372,10 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <input id="download_images" data-setting type="checkbox">
         <span><b id="imagesLabel">下载图片</b><small id="imagesHint"></small></span>
       </label>
+      <label id="videosRow" class="check">
+        <input id="download_videos" data-setting type="checkbox">
+        <span><b>保存视频</b><small id="videosHint"></small></span>
+      </label>
       <div id="imageBox" class="sub">
         <div class="field">
           <span id="imageDirLabel">图片保存位置</span>
@@ -541,7 +545,8 @@ const TEXT = {
     risk: '出现滑块验证、搜索受限，严重时账号会被限制',
     restTip: ['推荐 ', '500 条 + 5 小时', '：作者长期使用总结出的设置，非常稳'],
     restButton: '用推荐设置',
-    images: ['下载图片', '笔记图片（视频笔记为封面）保存到本地'],
+    images: ['下载图片', '笔记图片保存到本地；视频笔记保存封面，实况图只保存静态画面'],
+    videos: '视频笔记另存笔记页播放的那段视频，文件较大。实况图不算视频，按图片处理',
     login: '采集前请在 ego lite 中登录小红书。登录在运行本程序的电脑上完成。',
   },
   weibo: {
@@ -553,7 +558,8 @@ const TEXT = {
     risk: '出现验证码、搜索受限，严重时账号会被限制',
     restTip: ['默认 ', '100 页 + 5 小时', '（约 2000 条）：偏保守的设置，可按账号情况调整'],
     restButton: '恢复默认',
-    images: ['下载图片和视频', '微博的图片保存到本地；视频微博保存搜索页播放的视频和封面（视频文件较大）'],
+    images: ['下载图片', '微博的图片保存到本地；视频微博保存封面，实况图只保存静态画面'],
+    videos: '视频微博另存搜索页播放的那段视频，文件较大。实况图不算视频，按图片处理',
     login: '采集前请在 ego lite 中登录微博。登录在运行本程序的电脑上完成。',
   },
   instagram: {
@@ -675,6 +681,7 @@ function readPlatform() {
     rest_after: number('rest_after'),
     rest_hours: Number($('rest_hours').value),
     download_images: $('download_images').checked,
+    download_videos: $('download_videos').checked,
     comments: $('comments').checked,
     comment_limit: number('comment_limit'),
     author_profile: $('author_profile').checked,
@@ -723,6 +730,7 @@ function fillForm() {
   }
   hours.value = String(s.rest_hours);
   $('download_images').checked = s.download_images;
+  $('download_videos').checked = s.download_videos;
   $('comments').checked = s.comments;
   $('comment_limit').value = s.comment_limit;
   $('author_profile').checked = s.author_profile;
@@ -762,7 +770,8 @@ function platformTexts(p) {
     + `推荐开启：每${p.batch_verb} ${p.rest[0]} ${p.unit}休息 ${p.rest[1]} 小时。`;
   $('repeatHint').textContent = `全部关键词采完后，每 10 分钟重新搜索一次新${p.item}`;
   [$('imagesLabel').textContent, $('imagesHint').textContent] = t.images;
-  $('imageDirLabel').textContent = p.folder ? '图片和视频保存位置' : '图片保存位置';
+  $('videosRow').hidden = !p.video_switch;
+  $('videosHint').textContent = t.videos || '';
   $('imageDirHint').textContent = p.folder
     ? `留空则放在数据保存位置下的 ${p.folder}/images 文件夹；填写了则放在其中的 ${p.folder} 子文件夹。每条${p.item}一个子文件夹`
     : '留空则放在数据保存位置下的 images 文件夹，每条笔记一个子文件夹';
@@ -784,12 +793,16 @@ function syncForm() {
   const t = TEXT[p.key];
   const storage = storageValue();
   $('mongoBox').hidden = storage !== 'mongo';
-  $('fileHint').textContent = storage === 'mongo' ? 'MongoDB 模式下这里只用于存放图片（未单独设置图片位置时）'
+  $('fileHint').textContent = storage === 'mongo' ? 'MongoDB 模式下这里只用于存放图片和视频（未单独设置保存位置时）'
     : !p.folder ? (storage === 'csv' ? '生成 notes.csv（笔记）和 comments.csv（评论），可直接用 Excel 或 WPS 打开'
       : '生成 notes.sqlite3，每条笔记以完整 JSON 保存')
     : storage === 'csv' ? `在其中的 ${p.folder} 文件夹生成 ${p.csv_name}，可直接用 Excel 或 WPS 打开`
     : `在其中的 ${p.folder} 文件夹生成 ${p.sqlite_name}，每条${p.item}以完整 JSON 保存`;
-  $('imageBox').hidden = !$('download_images').checked;
+  // Videos have a switch of their own on some platforms; elsewhere they come with the images.
+  const saveImages = $('download_images').checked;
+  const saveVideos = p.video_switch ? $('download_videos').checked : saveImages;
+  $('imageBox').hidden = !saveImages && !saveVideos;
+  $('imageDirLabel').textContent = [saveImages && '图片', saveVideos && '视频'].filter(Boolean).join('和') + '保存位置';
   $('commentBox').hidden = !p.has_comments || !$('comments').checked;
   $('creatorBox').hidden = !$('exclude_creators').checked;
   const form = readPlatform();
@@ -1026,8 +1039,8 @@ function renderRecent(p, run) {
     link.href = item.url;
     link.target = '_blank';
     link.rel = 'noreferrer';
-    const images = run.image_dir ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
-    const videos = !item.video_total ? '' : run.image_dir ? `视频 ${item.videos}/${item.video_total}` : `${item.video_total} 个视频`;
+    const images = run.save_images ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
+    const videos = !item.video_total ? '' : run.save_videos ? `视频 ${item.videos}/${item.video_total}` : `${item.video_total} 个视频`;
     body.append(link, el('div', 'item-meta', [item.author, images, videos, item.comments ? `评论 ${item.comments}` : '',
       item.updated ? '已覆盖旧记录' : '', clock(item.at)].filter(Boolean).join(' · ')));
     row.append(thumb(item, null, ui.tab), body);

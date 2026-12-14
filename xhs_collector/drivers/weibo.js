@@ -70,7 +70,10 @@ const readResults = () => {
         return src ? large(src) : "https://wx1.sinaimg.cn/large/" + id + ".jpg";
       })
       : shown.filter(Boolean).map(large);
-    const data = (media.querySelector("[data-str]") || { getAttribute: () => "" }).getAttribute("data-str") || "";
+    // The video card's player. A Live Photo in the picture list counts as an image: its clip is not
+    // the post's video, and only the still is kept.
+    const player = [...media.querySelectorAll("[data-str]")].find((e) => !(list && list.contains(e)));
+    const data = player ? player.getAttribute("data-str") || "" : "";
     return {
       images,
       video: (data.match(/src:\s*'([^']+)'/) || [])[1] || "",

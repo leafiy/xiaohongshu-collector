@@ -73,19 +73,38 @@ async function readNote() {
     // With zero likes/comments the page shows the label ("赞", "评论") instead of a number.
     const count = (selector) => { const value = text(selector); return /\d/.test(value) ? value : value ? "0" : ""; };
     const author = root.querySelector('.author-wrapper a[href*="/user/profile/"]');
+    const id = location.pathname.split("/").pop();
     const slides = [...root.querySelectorAll(".swiper-slide:not(.swiper-slide-duplicate)")];
+    // A Live Photo (实况图) slide also holds a short clip; it counts as an image, and only its
+    // still picture (the slide's img) is kept.
     const images = slides
       .map((s) => ({ index: Number(s.dataset.swiperSlideIndex), url: s.querySelector("img")?.src || "" }))
       .sort((a, b) => a.index - b.index);
-    const video = root.querySelector("video");
+    // The page's own data says whether this is a video note; without it, a player outside the
+    // image slides does.
+    const map = window.__INITIAL_STATE__?.note?.noteDetailMap;
+    const entry = (map?.value ?? map)?.[id];
+    const data = (entry?.value ?? entry)?.note;
+    const videos = [...root.querySelectorAll("video")];
+    const player = videos.find((v) => !v.closest(".swiper-slide")) || (data?.type === "video" ? videos[0] : undefined);
+    const isVideo = typeof data?.type === "string" ? data.type === "video" : !!player;
+    // The clip the player plays: its own address, or (when it streams from a blob:) the one the
+    // page data gives it, H.264 first because every video app opens it.
+    const own = player ? player.currentSrc || player.src || "" : "";
+    const stream = data?.video?.media?.stream || {};
+    const listed = ["h264", "h265", "av1", "h266"]
+      .flatMap((codec) => (Array.isArray(stream[codec]) ? stream[codec] : []))
+      .flatMap((s) => [s?.masterUrl, ...(Array.isArray(s?.backupUrls) ? s.backupUrls : [])])
+      .find((url) => typeof url === "string" && /^(https?:)?\/\//.test(url)) || "";
     const fraction = root.querySelector(".fraction")?.innerText || "";
-    if (video && !images.length && video.poster) images.push({ index: 0, url: video.poster });
+    if (isVideo && !images.length && player?.poster) images.push({ index: 0, url: player.poster });
     const total = document.querySelector(".comments-container .total")?.innerText.match(/[\d,]+/)?.[0] || "";
     return {
-      note_id: location.pathname.split("/").pop(),
+      note_id: id,
       title: text("#detail-title"),
       desc: text("#detail-desc"),
-      type: video ? "video" : "normal",
+      type: isVideo ? "video" : "normal",
+      video_url: !isVideo ? "" : /^https?:\/\//.test(own) ? own : listed,
       user_id: author?.pathname.split("/").pop(),
       profile_link: author?.href,
       author: text(".author-wrapper .username"),

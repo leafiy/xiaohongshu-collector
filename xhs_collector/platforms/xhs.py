@@ -1,7 +1,7 @@
 """Xiaohongshu (小红书): the collector opens every note from the search results."""
 import re
 
-from .base import Platform, csv_row
+from .base import Platform, csv_row, https
 
 NOTE_ID = re.compile(r'[0-9a-f]{24}')
 USER_ID = re.compile(r'[0-9a-f]{24}')
@@ -12,7 +12,7 @@ NOTE_COLUMNS = (
     'note_id', 'url', 'title', 'desc', 'type', 'tags', 'likes', 'collects', 'comments_count',
     'date_display', 'author', 'user_id', 'author_red_id', 'author_ip_location', 'author_bio',
     'author_followers', 'author_following', 'author_likes_collects', 'image_count', 'image_urls',
-    'image_files', 'comments_saved', 'search_keyword', 'collected_at',
+    'image_files', 'video_urls', 'video_files', 'comments_saved', 'search_keyword', 'collected_at',
 )
 COMMENT_COLUMNS = (
     'note_id', 'comment_id', 'parent_comment_id', 'is_reply', 'author', 'user_id', 'text', 'likes',
@@ -31,6 +31,7 @@ class Xiaohongshu(Platform):
 
     has_comments = True
     has_author_profile = True
+    video_switch = True
 
     folder = ''
     id_field = 'note_id'
@@ -77,6 +78,13 @@ class Xiaohongshu(Platform):
     def post_url(self, hit):
         return NOTE_URL + hit['id']
 
+    def finish_note(self, doc, hit):
+        # The clip a video note plays (see readNote in drivers/xhs.js). A Live Photo note is an
+        # image note: the page script gives it no video, and only the stills are kept.
+        url = https(doc.pop('video_url', ''))
+        doc['videos'] = [{'url': url}] if doc.get('type') == 'video' and url.startswith('https://') else []
+        return doc
+
     def doc_title(self, doc):
         return doc.get('title') or (doc.get('desc') or '')[:60]
 
@@ -84,6 +92,7 @@ class Xiaohongshu(Platform):
         author = doc.get('author_profile') or {}
         counts = author.get('counts') or {}
         images = doc.get('images') or []
+        videos = doc.get('videos') or []
         return csv_row({
             'note_id': doc.get('note_id'),
             'url': doc.get('url'),
@@ -106,6 +115,8 @@ class Xiaohongshu(Platform):
             'image_count': doc.get('image_count'),
             'image_urls': [image.get('url') for image in images],
             'image_files': [image.get('local_path') for image in images],
+            'video_urls': [video.get('url') for video in videos],
+            'video_files': [video.get('local_path') for video in videos],
             'comments_saved': doc.get('comments_saved'),
             'search_keyword': doc.get('search_keyword'),
             'collected_at': doc.get('collected_at'),

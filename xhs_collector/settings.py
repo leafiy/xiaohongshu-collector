@@ -45,6 +45,7 @@ def platform_defaults(platform):
         'rest_after': platform.rest[0],
         'rest_hours': platform.rest[1],
         'download_images': True,
+        'download_videos': False,
         'comments': False,
         'comment_limit': 50,
         'author_profile': False,
@@ -84,6 +85,14 @@ def image_folder(run) -> Path:
         folder = platforms.get(run['platform']).folder
         return Path(run['image_dir']) / folder if folder else Path(run['image_dir'])
     return data_folder(run) / 'images'
+
+
+def saves_videos(run):
+    """Whether a run downloads videos: the platform's own switch, or with the images where it
+    has none (see Platform.video_switch)."""
+    if platforms.get(run['platform']).video_switch:
+        return run['download_videos']
+    return run['download_images']
 
 
 def _integer(value, low, high, label):
@@ -168,6 +177,8 @@ def _platform_values(platform, values):
         'rest_after': _integer(values['rest_after'], rest_low, rest_high, f'每批{"读取页数" if unit == "页" else "采集条数"}'),
         'rest_hours': _integer(values['rest_hours'], *REST_HOURS, '休息时长（小时）'),
         'download_images': _flag(values['download_images'], '下载图片'),
+        # Instagram has no video switch: its videos come with the images, see saves_videos().
+        'download_videos': _flag(values['download_videos'], '保存视频') and platform.video_switch,
         # Weibo and Instagram are collected without comments or the author's profile.
         'comments': _flag(values['comments'], '采集评论') and platform.has_comments,
         'comment_limit': _integer(values['comment_limit'], 1, MAX_COMMENTS, f'每条{platform.item}的评论数'),
@@ -201,7 +212,7 @@ def validate(data, base=None):
     result = {
         'storage': storage,
         'data_dir': _folder(merged['data_dir'], '数据保存位置'),
-        'image_dir': _folder(merged['image_dir'], '图片保存位置', required=False),
+        'image_dir': _folder(merged['image_dir'], '图片和视频保存位置', required=False),
         'mongo_uri': uri,
         'platforms': {},
     }

@@ -257,7 +257,7 @@ class App:
         """Check a storage choice before saving it. MongoDB collections are created here."""
         site = _site(data)
         settings = config.validate(data.get('settings') or {}, base=self.settings)
-        store = open_store(config.run_settings(settings, site.key))
+        store = open_store(config.run_settings(settings, site.key), writable=False)
         try:
             return {'count': store.count(), 'storage': store.describe()}
         finally:

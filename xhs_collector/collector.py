@@ -24,7 +24,7 @@ import uuid
 from . import authors, media, platforms, rest
 from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .platforms.base import minutes_text
-from .settings import image_folder
+from .settings import image_folder, saves_videos
 from .storage import UPDATED, StorageError, open_store
 from .system import keep_awake
 
@@ -99,7 +99,9 @@ class Collector(threading.Thread):
         started = time.time()
         minutes = settings['duration_minutes']
         self.deadline = started + minutes * 60 if minutes else None
-        self.image_root = image_folder(settings) if settings['download_images'] else None
+        self.save_images = settings['download_images']
+        self.save_videos = saves_videos(settings)
+        self.image_root = image_folder(settings) if self.save_images or self.save_videos else None
         batch = rest.status(settings)
         self.state = {
             'platform': self.platform.key,
@@ -110,6 +112,7 @@ class Collector(threading.Thread):
             'pages': 0, 'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
             'storage': '', 'image_dir': str(self.image_root) if self.image_root else '',
+            'save_images': self.save_images, 'save_videos': self.save_videos,
             'batch': batch['count'], 'batch_cap': batch['cap'],
             'current': None, 'recent': [], 'log': [], 'result': None, 'result_level': None,
         }
@@ -200,11 +203,14 @@ class Collector(threading.Thread):
         self._set(storage=self.store.describe(), total=self.store.count())
         self.log(f'数据保存到：{self.store.describe()}')
         if self.image_root:
+            what = '和'.join(name for name, on in (('图片', self.save_images), ('视频', self.save_videos)) if on)
             try:
                 self.image_root.mkdir(parents=True, exist_ok=True)
             except OSError as exc:
-                raise StorageError(f'无法创建图片文件夹 {self.image_root}：{exc.strerror or exc}') from None
-            self.log(f'{"图片和视频" if p.key != "xhs" else "图片"}保存到：{self.image_root}')
+                raise StorageError(f'无法创建{what}文件夹 {self.image_root}：{exc.strerror or exc}') from None
+            self.log(f'{what}保存到：{self.image_root}')
+            if p.video_switch and not self.save_videos:
+                self.log(f'保存视频已关闭：视频{p.item}只存封面，视频地址照常记录')
         if s['interval_seconds'] < p.safe_interval:
             self.log(p.say(f'采集间隔 {s["interval_seconds"]} 秒，低于 {minutes_text(p.safe_interval)}，'
                            f'可能触发{p.name}风控'), 'warn')
@@ -658,18 +664,22 @@ class Collector(threading.Thread):
         root = self.image_root
         folder = root / safe_name(doc[self.platform.id_field])
         tasks = []  # (url, path without extension, dict to update, field, is a video)
-        for index, image in enumerate(doc['images'], 1):
-            tasks.append((image.get('url'), folder / f'{index:02d}', image, 'local_path', False))
-        for index, video in enumerate(doc.get('videos') or [], 1):
-            tasks.append((video.get('url'), folder / f'video{index:02d}', video, 'local_path', True))
+        if self.save_images:
+            for index, image in enumerate(doc['images'], 1):
+                tasks.append((image.get('url'), folder / f'{index:02d}', image, 'local_path', False))
+        if self.save_videos:
+            for index, video in enumerate(doc.get('videos') or [], 1):
+                tasks.append((video.get('url'), folder / f'video{index:02d}', video, 'local_path', True))
         for item in doc.get('comment_items') or []:
             item['image_paths'] = []
+            if not self.save_images:
+                continue
             name = safe_name(item.get('comment_id'))
             for index, url in enumerate(item.get('image_urls') or [], 1):
                 tasks.append((url, folder / 'comments' / f'{name}-{index}', item, 'image_paths', False))
         author = doc.get('author_profile') or {}
         avatar_key = safe_name(author.get('user_id') or doc.get('user_id'))
-        if author.get('avatar_url'):
+        if author.get('avatar_url') and self.save_images:
             if avatar_key in self.avatars:
                 author['avatar_path'] = self.avatars[avatar_key]
             else:

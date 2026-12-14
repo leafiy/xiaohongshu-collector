@@ -8,6 +8,7 @@ profile page is opened only to read follower counts when creators are excluded.
 import datetime as dt
 import re
 import time
+from urllib.parse import urlsplit
 
 from .base import Platform, csv_row, https, matches
 
@@ -57,6 +58,17 @@ def _urls(values):
     return [https(url) for url in values or [] if isinstance(url, str) and url]
 
 
+def _video(url):
+    """A card's video as https, or '' for none. Live Photo clips (served from livephoto.*.sinaimg.cn)
+    count as part of an image, not as the post's video."""
+    url = https(url)
+    try:
+        host = (urlsplit(url).hostname or '').lower()
+    except ValueError:
+        return ''
+    return '' if host.startswith('livephoto.') else url
+
+
 class Weibo(Platform):
     key = 'weibo'
     name = '微博'
@@ -67,6 +79,7 @@ class Weibo(Platform):
     login_steps = '请在页面上登录微博（可以用微博 App 扫码），'
 
     card_mode = True
+    video_switch = True
     unit = '页'
     batch_word = '读'
     batch_verb = '读取'
@@ -130,10 +143,10 @@ class Weibo(Platform):
     def card_doc(self, hit):
         """The post a search card shows. A repost shows the original's images and video."""
         repost = hit['repost']
-        pictures, video, poster = _urls(hit['images']), https(hit['video']), https(hit['poster'])
+        pictures, video, poster = _urls(hit['images']), _video(hit['video']), https(hit['poster'])
         if repost and not pictures and not video:
             pictures = _urls(repost.get('images'))
-            video, poster = https(repost.get('video')), https(repost.get('poster'))
+            video, poster = _video(repost.get('video')), https(repost.get('poster'))
         images = [{'url': url} for url in pictures]
         if video and poster:
             images.append({'url': poster, 'video_cover': True})

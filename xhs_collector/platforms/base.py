@@ -74,6 +74,10 @@ class Platform:
     card_mode = False
     has_comments = False
     has_author_profile = False
+    # Whether videos have a switch of their own (download_videos, off by default). Without one,
+    # a platform saves its videos along with the images. Live Photos (实况图) count as images on
+    # every platform: only their still picture is saved, never their clip.
+    video_switch = False
     unit = '条'               # what the interval and the batch count: '条' posts or '页' result pages
     batch_word = '采'         # 本批已采 N 条 / 本批已读 N 页
     batch_verb = '采集'       # 每采集 N 条 / 每读取 N 页
@@ -154,7 +158,8 @@ class Platform:
             'key': self.key, 'name': self.name, 'item': self.item, 'unit': self.unit,
             'batch_word': self.batch_word, 'batch_verb': self.batch_verb, 'next_text': self.next_text,
             'card_mode': self.card_mode, 'has_comments': self.has_comments,
-            'has_author_profile': self.has_author_profile, 'folder': self.folder,
+            'has_author_profile': self.has_author_profile, 'video_switch': self.video_switch,
+            'folder': self.folder,
             'csv_name': self.csv_name, 'comment_csv_name': self.comment_csv_name,
             'sqlite_name': self.sqlite_name, 'mongo_default': self.mongo_default,
             'interval': self.interval, 'safe_interval': self.safe_interval, 'rest': list(self.rest),
