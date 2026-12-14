@@ -11,6 +11,7 @@ import re
 import signal
 import socket
 import socketserver
+import sys
 import threading
 import time
 import traceback
@@ -45,6 +46,13 @@ class UserError(Exception):
 
 def os_name():
     return 'mac' if IS_MAC else 'windows' if IS_WINDOWS else 'linux'
+
+
+def launcher():
+    """What the user double-clicks to start the program again, for the console's hints."""
+    if getattr(sys, 'frozen', False):  # the Windows exe, under whatever name it was saved
+        return Path(sys.executable).name
+    return 'start.command' if IS_MAC else 'start.bat' if IS_WINDOWS else ''
 
 
 def _site(data):
@@ -117,6 +125,7 @@ class App:
             runs = {key: self.run_settings(key) for key in platforms.ORDER}
             return {
                 'app': 'xhs-collector', 'version': __version__, 'os': os_name(),
+                'launcher': launcher(),
                 'now': time.time(), 'lan_urls': self.lan_urls, 'settings': self.settings,
                 'platforms': [platforms.PLATFORMS[key].meta() for key in platforms.ORDER],
                 'image_dirs': {key: str(config.image_folder(run)) for key, run in runs.items()},
@@ -524,6 +533,12 @@ def find_console(port=DEFAULT_PORT):
                 continue  # another program has it
         return None
     return None
+
+
+def running_version(port):
+    """Version of our console on this port, or None when it does not answer."""
+    answer = _ping(port)
+    return answer.get('version', '') if answer else None
 
 
 def quit_console(port):

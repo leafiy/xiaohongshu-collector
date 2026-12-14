@@ -15,13 +15,15 @@ from .paths import IS_WINDOWS, app_dir
 ROOT = Path(__file__).resolve().parent.parent
 LOG_LIMIT = 5 * 1024 * 1024
 READY_TIMEOUT = 60
+# The Windows exe built with PyInstaller (packaging/): Python and the dependencies are inside it.
+FROZEN = getattr(sys, 'frozen', False)
 
 
-def _console_safe():
+def _console_safe(**options):
     # Note titles may hold emoji; a console in a legacy code page must not crash on them.
     for stream in (sys.stdout, sys.stderr):
         try:
-            stream.reconfigure(errors='replace')
+            stream.reconfigure(errors='replace', **options)
         except (AttributeError, ValueError):
             pass
 
@@ -125,25 +127,28 @@ def _trim(log):
         pass
 
 
-def start_background(args):
-    """Start the web console in a background process that outlives this terminal; return once it is up.
+def _launch_console(args):
+    """Start the console process; return what it reported once it is up, or None if it failed.
 
     The console process writes where it listens to a file only this launch knows (`--ready-file`).
     Its own output goes to console.log in the program folder.
     """
-    import webbrowser
-
-    from .web import banner
-
     home = app_dir()
     home.mkdir(parents=True, exist_ok=True)
     log = home / 'console.log'
     ready = home / f'starting-{os.getpid()}.json'
     _trim(log)
-    command = [sys.executable, '-m', 'xhs_collector', 'web', '--foreground', '--no-browser',
-               '--host', args.host, '--port', str(args.port), '--ready-file', str(ready)]
-    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1',
-               PYTHONPATH=os.pathsep.join(filter(None, [str(ROOT), os.getenv('PYTHONPATH')])))
+    options = ['web', '--foreground', '--no-browser', '--host', args.host, '--port', str(args.port),
+               '--ready-file', str(ready)]
+    env = dict(os.environ, PYTHONIOENCODING='utf-8', PYTHONUNBUFFERED='1')
+    if FROZEN:
+        # The exe starts itself again. Without this the new process would share the files this one
+        # unpacked, which are deleted as soon as this one exits.
+        command = [sys.executable, *options]
+        env['PYINSTALLER_RESET_ENVIRONMENT'] = '1'
+    else:
+        command = [sys.executable, '-m', 'xhs_collector', *options]
+        env['PYTHONPATH'] = os.pathsep.join(filter(None, [str(ROOT), os.getenv('PYTHONPATH')]))
     with open(log, 'ab') as out:
         out.write(f'\n===== {time.strftime("%Y-%m-%d %H:%M:%S")} =====\n'.encode('utf-8'))
         out.flush()
@@ -165,18 +170,37 @@ def start_background(args):
                     print(output)
                 print(('控制台没有启动成功。' if exited else f'控制台 {READY_TIMEOUT} 秒内没有启动。')
                       + f'运行记录：{log}', flush=True)
-                return 1
+                return None
             time.sleep(0.2)
     finally:
         try:
             ready.unlink()
         except OSError:
             pass
+    return info
+
+
+def start_background(args):
+    """Start the web console in a background process that outlives this terminal; return once it is up."""
+    import webbrowser
+
+    from .web import banner, find_console, running_version
+
+    port = find_console(args.port)
+    if port is None:
+        info = _launch_console(args)
+        if info is None:
+            return 1
+    else:
+        # Ask the running console instead of starting a process that would only find it: the
+        # running one keeps console.log open, and on Windows a second writer garbles the file.
+        info = {'url': f'http://127.0.0.1:{port}/', 'existing': True, 'version': running_version(port) or ''}
 
     url = info['url']
+    other_version = info.get('existing') and info.get('version') != __version__
     if info.get('existing'):
         print(f'控制台已经在运行：{url}')
-        if info.get('version') != __version__:
+        if other_version:
             print(f'正在运行的是 v{info.get("version")}，这里是 v{__version__}。'
                   '要换成这个版本：先在控制台右上角点「退出程序」，再重新启动。')
     else:
@@ -187,7 +211,8 @@ def start_background(args):
     sys.stdout.flush()
     if not args.no_browser:
         webbrowser.open(url)
-    return 0
+    # Not an error, but the launchers keep their window open on a non-zero code so this can be read.
+    return 1 if other_version else 0
 
 
 def stop(args):
@@ -247,6 +272,10 @@ def main(argv=None):
         return stop(args)
     if not args.foreground:
         return start_background(args)
+    if args.ready_file:
+        # Started by start_background: the output goes to console.log. The exe may not read the
+        # PYTHONIOENCODING and PYTHONUNBUFFERED it was given, so set both here as well.
+        _console_safe(encoding='utf-8', line_buffering=True)
     from .web import serve
     serve(args.host, args.port, not args.no_browser, ready_file=args.ready_file)
     return 0

@@ -264,13 +264,13 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 </section>
 
 <section id="quitBanner" class="banner warn" hidden role="status">
-  <div><strong>程序已退出</strong><p>采集和控制台都已停止。要再次使用，在运行本程序的电脑上双击启动脚本（Mac 为 start.command，Windows 为 start.bat），再刷新本页。</p></div>
+  <div><strong>程序已退出</strong><p>采集和控制台都已停止。要再次使用，在运行本程序的电脑上双击<span class="launcher">启动脚本（Mac 为 start.command，Windows 为 start.bat）</span>，再刷新本页。</p></div>
 </section>
 
 <section id="staleBanner" class="banner err" hidden role="alert">
   <div>
     <strong>程序文件已更新，但后台运行的还是旧版本<span id="staleVersion"></span></strong>
-    <p>新增的设置保存不了，采集也不会用到。请点右上角「退出程序」，再双击启动脚本（Mac 为 start.command，Windows 为 start.bat）重新启动。</p>
+    <p>新增的设置保存不了，采集也不会用到。请点右上角「退出程序」，再双击<span class="launcher" data-after=" ">启动脚本（Mac 为 start.command，Windows 为 start.bat）</span>重新启动。</p>
   </div>
 </section>
 
@@ -880,6 +880,7 @@ function render() {
   const d = ui.data;
   if (!d) return;
   $('version').textContent = 'v' + d.version;
+  if (d.launcher) document.querySelectorAll('.launcher').forEach((el) => { el.textContent = ' ' + d.launcher + (el.dataset.after || ''); });
   const stale = staleServer(d) || (ui.draft && ui.tab
     && Object.keys(readPlatform()).some((key) => !(key in d.settings.platforms[ui.tab])));
   $('staleBanner').hidden = !stale;
@@ -933,7 +934,7 @@ function renderEgo(d) {
   $('egoBanner').hidden = installed;
   $('egoDownload').href = d.ego.download_url;
   $('egoHint').textContent = d.os === 'windows'
-    ? '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。仍检测不到时，点右上角「退出程序」，再重新运行 start.bat。'
+    ? `安装后打开一次 ego lite 完成首次设置，再点「重新检测」。仍检测不到时，点右上角「退出程序」，再重新双击 ${d.launcher || 'start.bat'}。`
     : '安装后打开一次 ego lite 完成首次设置，再点「重新检测」。';
   const login = ui.logins[ui.tab];
   if (login) setChip($('loginChip'), login.code === 'ok' ? 'ok' : 'warn', zh(p.name + (login.code === 'ok' ? '已登录' : '未登录')));

@@ -1,0 +1,109 @@
+# Builds the Windows exe, checks that it starts, and attaches it to the GitHub release of the tag.
+# Release: bump __version__ in xhs_collector/__init__.py, then push a tag v<version>.
+name: Windows exe
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  EXE: dist/xiaohongshu-collector-windows.exe   # name set in packaging/xhs-collector.spec
+
+jobs:
+  build:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+
+      - name: Read version
+        run: |
+          $version = (Select-String -Path xhs_collector\__init__.py -Pattern "__version__ = '([0-9.]+)'").Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match __version__ $version"
+          }
+          "VERSION=$version" >> $env:GITHUB_ENV
+
+      - name: Install
+        run: python -m pip install --disable-pip-version-check -r requirements.txt "pyinstaller>=6.10,<7"
+
+      - name: Build
+        run: python -m PyInstaller --noconfirm --clean packaging/xhs-collector.spec
+
+      - name: Smoke test
+        env:
+          XHS_HOME: ${{ runner.temp }}\xhs-home
+        run: |
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+          $base = 'http://127.0.0.1:30144'
+          $log = Join-Path $env:XHS_HOME 'console.log'
+          function Show-Log { if (Test-Path $log) { Get-Content $log -Encoding utf8 } }
+
+          & $env:EXE --version
+          if ($LASTEXITCODE) { throw '--version failed' }
+          & $env:EXE check
+          "check exited with $LASTEXITCODE (1 is expected: no ego lite here)"
+
+          # What a double-click does: start the console in the background, then this process exits.
+          & $env:EXE --no-browser --host 127.0.0.1
+          if ($LASTEXITCODE) { Show-Log; throw 'the console did not start' }
+          try {
+            # The launching process is gone by now, together with the files it unpacked.
+            Start-Sleep -Seconds 5
+            $ping = Invoke-RestMethod "$base/api/ping"
+            if ($ping.version -ne $env:VERSION) { throw "ping: $($ping | ConvertTo-Json -Compress)" }
+            $page = Invoke-WebRequest "$base/" -UseBasicParsing
+            if ($page.Content -notmatch 'id="egoBanner"') { throw 'the console page is missing' }
+            $state = Invoke-RestMethod "$base/api/state"
+            if ($state.launcher -ne 'xiaohongshu-collector-windows.exe') { throw "launcher: $($state.launcher)" }
+            if ($state.ego.installed) { throw 'ego lite should not be found here' }
+            if ($state.platforms.Count -ne 3) { throw "platforms: $($state.platforms.Count)" }
+
+            # Starting it again only finds the running console, without starting another process.
+            & $env:EXE --no-browser --host 127.0.0.1
+            if ($LASTEXITCODE) { throw 'the second start failed' }
+            $starts = @(Select-String -Path $log -Pattern '^=====').Count
+            if ($starts -ne 1) { throw "console.log records $starts starts" }
+          } catch {
+            Show-Log
+            throw
+          } finally {
+            & $env:EXE stop
+          }
+          Start-Sleep -Seconds 3
+          try {
+            Invoke-RestMethod "$base/api/ping" -TimeoutSec 3 | Out-Null
+            throw 'the console still answers after stop'
+          } catch [System.Net.Http.HttpRequestException] {
+            'stopped'
+          }
+          Show-Log
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xiaohongshu-collector-windows
+          path: ${{ env.EXE }}
+          retention-days: 14
+
+      - name: Attach to release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view $env:GITHUB_REF_NAME *> $null
+          if ($LASTEXITCODE) {
+            gh release create $env:GITHUB_REF_NAME $env:EXE --title "小红书采集器 $env:VERSION" `
+              --notes "Windows 免安装版：下载 xiaohongshu-collector-windows.exe，双击运行。"
+          } else {
+            gh release upload $env:GITHUB_REF_NAME $env:EXE --clobber
+          }

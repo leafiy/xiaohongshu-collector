@@ -9,6 +9,8 @@
 !/start.command
 !/start.bat
 !/xhs_collector/
+!/packaging/
+!/.github/
 !/docs/
 __pycache__/
 *.py[cod]
