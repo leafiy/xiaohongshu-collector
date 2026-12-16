@@ -1,7 +1,7 @@
 """Xiaohongshu (小红书): the collector opens every note from the search results."""
 import re
 
-from .base import Platform, csv_row, https
+from .base import Platform, csv_row, https, ip_place
 
 NOTE_ID = re.compile(r'[0-9a-f]{24}')
 USER_ID = re.compile(r'[0-9a-f]{24}')
@@ -10,9 +10,10 @@ PROFILE_URL = 'https://www.xiaohongshu.com/user/profile/'
 
 NOTE_COLUMNS = (
     'note_id', 'url', 'title', 'desc', 'type', 'tags', 'likes', 'collects', 'comments_count',
-    'date_display', 'author', 'user_id', 'author_red_id', 'author_ip_location', 'author_bio',
-    'author_followers', 'author_following', 'author_likes_collects', 'image_count', 'image_urls',
-    'image_files', 'video_urls', 'video_files', 'comments_saved', 'search_keyword', 'collected_at',
+    'date_display', 'ip_location', 'author', 'user_id', 'author_red_id', 'author_ip_location',
+    'author_bio', 'author_followers', 'author_following', 'author_likes_collects', 'image_count',
+    'image_urls', 'image_files', 'video_urls', 'video_files', 'comments_saved', 'search_keyword',
+    'collected_at',
 )
 COMMENT_COLUMNS = (
     'note_id', 'comment_id', 'parent_comment_id', 'is_reply', 'author', 'user_id', 'text', 'likes',
@@ -32,6 +33,7 @@ class Xiaohongshu(Platform):
     has_comments = True
     has_author_profile = True
     video_switch = True
+    ip_switch = True
 
     folder = ''
     id_field = 'note_id'
@@ -83,6 +85,7 @@ class Xiaohongshu(Platform):
         # image note: the page script gives it no video, and only the stills are kept.
         url = https(doc.pop('video_url', ''))
         doc['videos'] = [{'url': url}] if doc.get('type') == 'video' and url.startswith('https://') else []
+        doc['ip_location'] = ip_place(doc.get('ip_location'))
         return doc
 
     def doc_title(self, doc):
@@ -104,6 +107,7 @@ class Xiaohongshu(Platform):
             'collects': doc.get('collects'),
             'comments_count': doc.get('comments_display'),
             'date_display': doc.get('date_display'),
+            'ip_location': doc.get('ip_location'),
             'author': doc.get('author'),
             'user_id': doc.get('user_id'),
             'author_red_id': author.get('red_id'),

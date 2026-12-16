@@ -49,6 +49,7 @@ def platform_defaults(platform):
         'comments': False,
         'comment_limit': 50,
         'author_profile': False,
+        'ip_location': platform.ip_switch,
         'mongo_collection': platform.mongo_default,
     }
 
@@ -183,6 +184,8 @@ def _platform_values(platform, values):
         'comments': _flag(values['comments'], '采集评论') and platform.has_comments,
         'comment_limit': _integer(values['comment_limit'], 1, MAX_COMMENTS, f'每条{platform.item}的评论数'),
         'author_profile': _flag(values['author_profile'], '作者主页信息') and platform.has_author_profile,
+        # Instagram shows no IP location.
+        'ip_location': _flag(values['ip_location'], '记录发布 IP 属地') and platform.ip_switch,
         'mongo_collection': _collection(values['mongo_collection']),
     }
 

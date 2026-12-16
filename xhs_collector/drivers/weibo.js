@@ -1,8 +1,9 @@
 // Weibo (微博). Needs common.js before it and run.js after it (see common.js).
 //
 // Search result pages (s.weibo.com) are plain HTML holding whole posts; the collector saves the
-// posts from there and never opens them. A profile page (weibo.com/u/<uid>) is a Vue app: its
-// user data is read from the components, for follower counts.
+// posts from there and never opens them. Only where a post was sent from is missing there; it is
+// asked from weibo.com (readRegions). A profile page (weibo.com/u/<uid>) is a Vue app: its user
+// data is read from the components, for follower counts.
 
 const SEARCH = "https://s.weibo.com/weibo?q=";
 
@@ -153,6 +154,62 @@ async function searchPage() {
   }
 }
 
+// Where each post was sent from (IP属地): { regions: { bid: "发布于 四川" }, error }. Result cards
+// do not show it. A post page reads it from weibo.com/ajax/statuses/show, which answers requests
+// made from a weibo.com page only (from s.weibo.com, or with the API address opened as a page, it
+// refuses them). So the second tab goes to the first post's own page, unless it already shows a
+// weibo.com page, and asks there for one post after another. A post that is gone is left out;
+// any other failure ends the round, and the posts not asked yet are left out.
+async function readRegions() {
+  const [, page] = await tabs(2);
+  const posts = (Array.isArray(input.posts) ? input.posts : []).filter((post) => post
+    && /^[0-9A-Za-z]{5,16}$/.test(String(post.bid)) && /^https:\/\/weibo\.com\/\d+\//.test(String(post.url)));
+  const regions = {};
+  if (!posts.length) return { regions, error: "" };
+  let ready = false;
+  try {
+    ready = await page.evaluate(() => location.hostname === "weibo.com" && document.contentType === "text/html"
+      && !location.pathname.startsWith("/ajax/"));
+  } catch {
+    // The tab is still loading or blank; open the post page below.
+  }
+  if (!ready) {
+    await page.goto(posts[0].url, { timeout: 30000 });
+    await delay(2500);
+  }
+  await gate(page);
+  let error = "";
+  for (const [index, post] of posts.entries()) {
+    if (index) await delay(600 + Math.random() * 800);
+    const answer = await page.evaluate(async (bid) => {
+      try {
+        const token = (document.cookie.match(/(?:^|;\s*)XSRF-TOKEN=([^;]+)/) || [])[1];
+        const headers = { accept: "application/json, text/plain, */*", "x-requested-with": "XMLHttpRequest" };
+        if (token) headers["x-xsrf-token"] = decodeURIComponent(token);
+        const response = await fetch("/ajax/statuses/show?id=" + encodeURIComponent(bid) + "&locale=zh-CN", { headers });
+        if (!response.ok) return { status: response.status };
+        const data = await response.json();
+        if (data && (data.idstr || data.mid)) return { region: typeof data.region_name === "string" ? data.region_name : "" };
+        return { ok: data ? data.ok : null };
+      } catch (e) {
+        return { error: String((e && e.message) || e).slice(0, 80) };
+      }
+    }, post.bid);
+    if ("region" in answer) {
+      regions[post.bid] = answer.region;
+      continue;
+    }
+    // Weibo answers -100 when the login is gone, and 414 (or 418, 429) when it asks too often.
+    if (answer.ok === -100) throw stop("login");
+    if ([414, 418, 429].includes(answer.status)) throw stop("restriction");
+    if (answer.status || answer.error) {
+      error = answer.error || "HTTP " + answer.status;
+      break;
+    }
+  }
+  return { regions, error };
+}
+
 // What screening needs from a profile page: follower count and verification.
 async function readAuthor() {
   const [, page] = await tabs(2);
@@ -234,4 +291,6 @@ async function loginOpen() {
   return true;
 }
 
-const OPS = { search: searchPage, author: readAuthor, login: loginState, login_open: loginOpen };
+const OPS = {
+  search: searchPage, regions: readRegions, author: readAuthor, login: loginState, login_open: loginOpen,
+};

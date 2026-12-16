@@ -398,6 +398,10 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <input id="author_profile" data-setting type="checkbox">
         <span><b>采集作者主页信息</b><small>粉丝数、IP 属地、简介；每位新作者会多打开一次主页</small></span>
       </label>
+      <label id="ipRow" class="check">
+        <input id="ip_location" data-setting type="checkbox">
+        <span><b>记录发布 IP 属地</b><small id="ipHint"></small></span>
+      </label>
       <p id="contentNote" class="hint" hidden></p>
     </section>
 
@@ -547,6 +551,7 @@ const TEXT = {
     restButton: '用推荐设置',
     images: ['下载图片', '笔记图片保存到本地；视频笔记保存封面，实况图只保存静态画面'],
     videos: '视频笔记另存笔记页播放的那段视频，文件较大。实况图不算视频，按图片处理',
+    ip: '保存笔记日期后面的地名，如「10小时前 重庆」里的「重庆」。网页上只有约 30 天内发布的笔记显示这个地名，更早的笔记这一栏留空',
     login: '采集前请在 ego lite 中登录小红书。登录在运行本程序的电脑上完成。',
   },
   weibo: {
@@ -560,6 +565,7 @@ const TEXT = {
     restButton: '恢复默认',
     images: ['下载图片', '微博的图片保存到本地；视频微博保存封面，实况图只保存静态画面'],
     videos: '视频微博另存搜索页播放的那段视频，文件较大。实况图不算视频，按图片处理',
+    ip: '保存「发布于 四川」里的地名。搜索结果里没有这一项，需要为每条新微博单独向微博查询一次，每页结果因此多出约 20 次请求，耗时增加 20 多秒',
     login: '采集前请在 ego lite 中登录微博。登录在运行本程序的电脑上完成。',
   },
   instagram: {
@@ -685,6 +691,7 @@ function readPlatform() {
     comments: $('comments').checked,
     comment_limit: number('comment_limit'),
     author_profile: $('author_profile').checked,
+    ip_location: $('ip_location').checked,
     mongo_collection: $('mongo_collection').value.trim(),
   };
 }
@@ -734,6 +741,7 @@ function fillForm() {
   $('comments').checked = s.comments;
   $('comment_limit').value = s.comment_limit;
   $('author_profile').checked = s.author_profile;
+  $('ip_location').checked = s.ip_location;
   $('mongo_collection').value = s.mongo_collection;
   const c = ui.draft;
   const radio = document.querySelector(`input[name="storage"][value="${c.storage}"]`);
@@ -777,6 +785,8 @@ function platformTexts(p) {
     : '留空则放在数据保存位置下的 images 文件夹，每条笔记一个子文件夹';
   $('commentsRow').hidden = !p.has_comments;
   $('authorRow').hidden = !p.has_author_profile;
+  $('ipRow').hidden = !p.ip_switch;
+  $('ipHint').textContent = t.ip || '';
   $('contentNote').hidden = p.has_comments;
   $('contentNote').textContent = zh(`${p.name}只采集正文内容（文字、图片、视频和互动数），不采评论`);
   $('collectionLabel').textContent = `集合名（${p.name}）`;
@@ -1041,8 +1051,8 @@ function renderRecent(p, run) {
     link.rel = 'noreferrer';
     const images = run.save_images ? `图片 ${item.images}/${item.image_total}` : (item.image_total ? `${item.image_total} 张图` : '');
     const videos = !item.video_total ? '' : run.save_videos ? `视频 ${item.videos}/${item.video_total}` : `${item.video_total} 个视频`;
-    body.append(link, el('div', 'item-meta', [item.author, images, videos, item.comments ? `评论 ${item.comments}` : '',
-      item.updated ? '已覆盖旧记录' : '', clock(item.at)].filter(Boolean).join(' · ')));
+    body.append(link, el('div', 'item-meta', [item.author, item.ip ? `IP属地 ${item.ip}` : '', images, videos,
+      item.comments ? `评论 ${item.comments}` : '', item.updated ? '已覆盖旧记录' : '', clock(item.at)].filter(Boolean).join(' · ')));
     row.append(thumb(item, null, ui.tab), body);
     list.append(row);
   }

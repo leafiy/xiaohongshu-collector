@@ -3,7 +3,8 @@
 Flow (Xiaohongshu, Instagram): for each keyword, search, then open the unseen posts one at a
 time, spaced by the configured interval; scroll for more results until a few screens bring
 nothing new. Card mode (Weibo, see Platform.card_mode): for each keyword, read result page after
-result page, spaced by the interval, and save the posts straight from each page.
+result page, spaced by the interval, and save the posts straight from each page (with ip_location
+on, first asking weibo.com where the page's new posts were sent from, see _card_regions).
 With author screening on (authors.py), an author not screened before has their profile page
 opened first, in their post's turn, unless the result card or the post itself shows enough
 (Platform.hint_covers); posts by excluded authors are not opened or saved.
@@ -404,6 +405,8 @@ class Collector(threading.Thread):
                 self.log(f'「{keyword}」：第 1 页 {len(hits)} 条，其中 {len(fresh)} 条'
                          + ('未采集' if self.settings['dedupe'] else '本次待采集（去重已关闭）'))
             stale = 0 if fresh else stale + 1
+            if fresh and self.settings['ip_location']:
+                self._card_regions(fresh)
             for hit in fresh:
                 self._check()
                 self._card(hit, keyword)
@@ -431,6 +434,32 @@ class Collector(threading.Thread):
         posts = page.get('posts')
         return self.platform.clean_hits(posts if isinstance(posts, list) else []), bool(page.get('last'))
 
+    def _card_regions(self, hits):
+        """Where the page's new posts were sent from (IP属地), into hit['ip_location']. Cards do
+        not show it, so the page script asks weibo.com for each post that may be saved: authors
+        known to be left out are skipped. A failure leaves the field empty and the posts are
+        saved anyway; a login wall or a rate limit stops the run like anywhere else."""
+        p = self.platform
+        wanted = [hit for hit in hits if hit['id'] not in self.seen and hit['bid']
+                  and not (self.screening and self._judge(hit['user_id'], hit['profile'], load=False,
+                                                          hint={'verified': hit['verified']}))]
+        if not wanted:
+            return
+        self._set(phase='collecting', current=None, message=f'正在读取 {len(wanted)} 条{p.item}的发布 IP 属地')
+        try:
+            answer = self.browser.call('regions', 60 + 3 * len(wanted),
+                                       posts=[{'bid': hit['bid'], 'url': hit['url']} for hit in wanted])
+        except BrowserError as exc:
+            self.log(f'发布 IP 属地读取失败，{p.item}照常保存：{exc}', 'warn')
+            return
+        answer = answer if isinstance(answer, dict) else {}
+        regions = answer.get('regions') if isinstance(answer.get('regions'), dict) else {}
+        for hit in wanted:
+            hit['ip_location'] = regions.get(hit['bid'])
+        missing = sum(1 for hit in wanted if hit['bid'] not in regions)
+        if answer.get('error') and missing:
+            self.log(f'{missing} 条{p.item}没能读取发布 IP 属地（{str(answer["error"])[:80]}），照常保存', 'warn')
+
     def _card(self, hit, keyword):
         """Save one post from a result page, unless its author is screened out."""
         post_id = hit['id']
@@ -445,6 +474,8 @@ class Collector(threading.Thread):
                 return
             self._bump('attempted')
             doc = self.platform.card_doc(hit)
+            if not self.settings['ip_location']:
+                doc.pop('ip_location', None)
             cover = doc['images'][0]['url'] if doc['images'] else ''
             self._set(phase='collecting', message=f'正在保存{self.platform.item}', current={
                 'id': post_id, 'url': doc['url'], 'title': self.platform.doc_title(doc) or '（无文字）',
@@ -591,7 +622,7 @@ class Collector(threading.Thread):
                         images=sum(1 for image in doc['images'] if image.get('local_path')),
                         image_total=len(doc['images']), comments=len(doc.get('comment_items') or []),
                         videos=sum(1 for video in doc.get('videos') or [] if video.get('local_path')),
-                        video_total=len(doc.get('videos') or []))
+                        video_total=len(doc.get('videos') or []), ip=doc.get('ip_location') or '')
             self.state['saved'] += 1
             self.state['updated'] += updated
             self.state['recent'].insert(0, item)
@@ -608,6 +639,8 @@ class Collector(threading.Thread):
         if not isinstance(doc, dict):
             raise BrowserError(f'{p.item}内容读取失败')
         doc = p.finish_note(doc, hit)
+        if not s['ip_location']:
+            doc.pop('ip_location', None)
         profile = doc.pop('profile_link', None)
         uid = doc.get('user_id')
         if self.screening and not hit.get('user_id') and uid:

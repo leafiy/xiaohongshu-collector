@@ -2,15 +2,17 @@
 
 A result page (s.weibo.com) is plain HTML holding about 20 whole posts: full text, image ids,
 the video its player shows, counts and the author's verification badge. So the collector opens
-no post at all; the interval and the account's batch count result pages instead. An author's
-profile page is opened only to read follower counts when creators are excluded.
+no post at all; the interval and the account's batch count result pages instead. Where a post
+was sent from (IP属地) is not on the card: with ip_location on, it is asked from weibo.com for the
+new posts of each page, one short request per post (see readRegions in drivers/weibo.js). An
+author's profile page is opened only to read follower counts when creators are excluded.
 """
 import datetime as dt
 import re
 import time
 from urllib.parse import urlsplit
 
-from .base import Platform, csv_row, https, matches
+from .base import Platform, csv_row, https, ip_place, matches
 
 MID = r'\d{10,20}'
 UID = r'\d{3,12}'
@@ -23,8 +25,8 @@ WEIBO_START = 1249084800   # 2009-08-01
 
 COLUMNS = (
     'post_id', 'bid', 'url', 'text', 'type', 'tags', 'reposts', 'comments_count', 'likes',
-    'created_at', 'date_display', 'source', 'author', 'user_id', 'verified', 'is_repost',
-    'repost_post_id', 'repost_url', 'repost_author', 'repost_user_id', 'repost_text',
+    'created_at', 'date_display', 'source', 'ip_location', 'author', 'user_id', 'verified',
+    'is_repost', 'repost_post_id', 'repost_url', 'repost_author', 'repost_user_id', 'repost_text',
     'image_count', 'image_urls', 'image_files', 'video_urls', 'video_files', 'search_keyword',
     'collected_at',
 )
@@ -80,6 +82,7 @@ class Weibo(Platform):
 
     card_mode = True
     video_switch = True
+    ip_switch = True
     unit = '页'
     batch_word = '读'
     batch_verb = '读取'
@@ -174,6 +177,8 @@ class Weibo(Platform):
             'created_at': mid_time(hit['id']),
             'date_display': hit['date_display'],
             'source': hit['source'],
+            # Set by the collector from weibo.com (Collector._card_regions); not on the card.
+            'ip_location': ip_place(hit.get('ip_location')),
             'author': hit['author'],
             'user_id': hit['user_id'],
             'verified': hit['verified'],
@@ -202,6 +207,7 @@ class Weibo(Platform):
             'created_at': doc.get('created_at'),
             'date_display': doc.get('date_display'),
             'source': doc.get('source'),
+            'ip_location': doc.get('ip_location'),
             'author': doc.get('author'),
             'user_id': doc.get('user_id'),
             'verified': doc.get('verified_label'),

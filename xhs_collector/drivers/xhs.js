@@ -96,6 +96,12 @@ async function readNote() {
       .flatMap((codec) => (Array.isArray(stream[codec]) ? stream[codec] : []))
       .flatMap((s) => [s?.masterUrl, ...(Array.isArray(s?.backupUrls) ? s.backupUrls : [])])
       .find((url) => typeof url === "string" && /^(https?:)?\/\//.test(url)) || "";
+    // Where the note was sent from (IP属地). The page data has it only for notes from about the
+    // last 30 days, and the date line then ends with it ("编辑于 2天前 四川"); older notes have none.
+    const date = text(".date");
+    const last = date.split(/\s+/).pop() || "";
+    const place = typeof data?.ipLocation === "string" ? data.ipLocation
+      : !data && /\s/.test(date) && !/\d|前|昨天|今天|刚刚|编辑于/.test(last) ? last : "";
     const fraction = root.querySelector(".fraction")?.innerText || "";
     if (isVideo && !images.length && player?.poster) images.push({ index: 0, url: player.poster });
     const total = document.querySelector(".comments-container .total")?.innerText.match(/[\d,]+/)?.[0] || "";
@@ -108,7 +114,8 @@ async function readNote() {
       user_id: author?.pathname.split("/").pop(),
       profile_link: author?.href,
       author: text(".author-wrapper .username"),
-      date_display: text(".date"),
+      date_display: date,
+      ip_location: place,
       tags: [...root.querySelectorAll("#detail-desc a")].map((a) => a.innerText.trim()).filter((t) => t.startsWith("#")),
       likes: count(".engage-bar .like-wrapper .count"),
       collects: count(".engage-bar .collect-wrapper .count"),

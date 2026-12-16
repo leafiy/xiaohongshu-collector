@@ -49,6 +49,14 @@ def spaced(text, name):
     return re.sub(f'{re.escape(name)}([{_HAN}])', lambda m: name + ' ' + m.group(1), text)
 
 
+def ip_place(value):
+    """An IP location without the label a site puts before it: `发布于 四川` → `四川`,
+    `IP属地：美国` → `美国`; '' for none."""
+    if not isinstance(value, str):
+        return ''
+    return re.sub(r'^\s*(?:发布于|IP\s*属地\s*[：:]?)\s*', '', value).strip()[:40]
+
+
 def https(url):
     """`//host/path` and `http://` addresses as https, anything else unchanged."""
     if not isinstance(url, str):
@@ -78,6 +86,9 @@ class Platform:
     # a platform saves its videos along with the images. Live Photos (实况图) count as images on
     # every platform: only their still picture is saved, never their clip.
     video_switch = False
+    # Whether the place a post was sent from (IP属地) can be recorded: setting ip_location, on by
+    # default. Saved as the place alone (四川, 美国), '' when the site shows none.
+    ip_switch = False
     unit = '条'               # what the interval and the batch count: '条' posts or '页' result pages
     batch_word = '采'         # 本批已采 N 条 / 本批已读 N 页
     batch_verb = '采集'       # 每采集 N 条 / 每读取 N 页
@@ -159,7 +170,7 @@ class Platform:
             'batch_word': self.batch_word, 'batch_verb': self.batch_verb, 'next_text': self.next_text,
             'card_mode': self.card_mode, 'has_comments': self.has_comments,
             'has_author_profile': self.has_author_profile, 'video_switch': self.video_switch,
-            'folder': self.folder,
+            'ip_switch': self.ip_switch, 'folder': self.folder,
             'csv_name': self.csv_name, 'comment_csv_name': self.comment_csv_name,
             'sqlite_name': self.sqlite_name, 'mongo_default': self.mongo_default,
             'interval': self.interval, 'safe_interval': self.safe_interval, 'rest': list(self.rest),
