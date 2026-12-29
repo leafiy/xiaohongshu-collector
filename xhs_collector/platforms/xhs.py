@@ -1,5 +1,6 @@
 """Xiaohongshu (小红书): the collector opens every note from the search results."""
 import re
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from .base import Platform, csv_row, https, ip_place
 
@@ -7,6 +8,9 @@ NOTE_ID = re.compile(r'[0-9a-f]{24}')
 USER_ID = re.compile(r'[0-9a-f]{24}')
 NOTE_URL = 'https://www.xiaohongshu.com/explore/'
 PROFILE_URL = 'https://www.xiaohongshu.com/user/profile/'
+# A profile link, also inside the text the share button copies.
+PROFILE_LINK = re.compile(r'(?:https?://)?(?:www\.)?xiaohongshu\.com/user/profile/([0-9a-f]{24})(?![0-9a-f])'
+                          r'((?:/[0-9a-f]{24})?\?[A-Za-z0-9_=&%.~+-]*)?')
 
 NOTE_COLUMNS = (
     'note_id', 'url', 'title', 'desc', 'type', 'tags', 'likes', 'collects', 'comments_count',
@@ -34,6 +38,7 @@ class Xiaohongshu(Platform):
     has_author_profile = True
     video_switch = True
     ip_switch = True
+    author_source = True
 
     folder = ''
     id_field = 'note_id'
@@ -76,6 +81,36 @@ class Xiaohongshu(Platform):
             if not isinstance(hit.get('author'), str):
                 hit['author'] = ''
         return hits
+
+    def clean_authors(self, value):
+        lines = value.splitlines() if isinstance(value, str) else value
+        if not isinstance(lines, list) or not all(isinstance(line, str) for line in lines):
+            raise ValueError('作者格式无效')
+        authors = {}
+        for line in lines:
+            links = list(PROFILE_LINK.finditer(line))
+            for link in links:
+                # Keep the access token of a copied link: the page is then opened as the link would.
+                query = parse_qs(urlsplit(link.group(2) or '').query)
+                kept = {name: query[name][0] for name in ('xsec_token', 'xsec_source') if name in query}
+                uid = link.group(1)
+                authors[uid] = PROFILE_URL + uid + '?' + urlencode(kept) if 'xsec_token' in kept else uid
+            if links:
+                continue
+            for item in re.split(r'[\s,，;；]+', line):
+                if not item:
+                    continue
+                if not USER_ID.fullmatch(item.lower()):
+                    raise ValueError(f'「{item[:40]}」不是作者 ID。请填作者主页的网址，或网址里 /user/profile/ 后面的 '
+                                     '24 位 ID；小红书号和 xhslink.com 短链接不能用')
+                authors.setdefault(item.lower(), item.lower())
+        return list(authors.values())
+
+    def author_id(self, author):
+        return PROFILE_LINK.match(author).group(1) if '/' in author else author
+
+    def author_url(self, author):
+        return author if '/' in author else PROFILE_URL + author
 
     def post_url(self, hit):
         return NOTE_URL + hit['id']

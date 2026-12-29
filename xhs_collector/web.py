@@ -235,8 +235,8 @@ class App:
                 if isinstance(data.get('settings'), dict):
                     self.save_settings(data['settings'])
                 snapshot = self.run_settings(site.key)
-            if not snapshot['keywords']:
-                raise UserError(site.say(f'请至少填写一个{site.name}关键词'))
+            if config.missing_target(snapshot):
+                raise UserError(config.missing_target(snapshot))
             if not self.ego(fresh=True)['installed']:
                 raise UserError(ego.MISSING)
             self._reap()
@@ -278,13 +278,13 @@ class App:
         if isinstance(at, bool) or not isinstance(at, (int, float)) or not now + 5 < at < now + 366 * 86400:
             raise UserError('请选择将来的启动时间')
         snapshot = config.run_settings(config.validate(data.get('settings') or {}, base=self.settings), site.key)
-        if not snapshot['keywords']:
-            raise UserError(site.say(f'请至少填写一个{site.name}关键词'))
+        if config.missing_target(snapshot):
+            raise UserError(config.missing_target(snapshot))
         with self.lock:
             if len(self.jobs) >= 50:
                 raise UserError('定时任务最多 50 个')
             self.jobs[uuid.uuid4().hex[:12]] = {'at': float(at), 'settings': snapshot, 'view': {
-                'at': float(at), 'platform': site.key, 'keywords': snapshot['keywords'],
+                'at': float(at), 'platform': site.key, 'source': snapshot['source'], 'keywords': config.targets(snapshot),
                 'max_notes': snapshot['max_notes'], 'duration_minutes': snapshot['duration_minutes'],
                 'interval_seconds': snapshot['interval_seconds']}}
         return {}
@@ -307,7 +307,7 @@ class App:
                     site = platforms.get(job['settings']['platform'])
                     try:
                         self.start(snapshot=job['settings'], origin='schedule')
-                        self.notice(site.say(f'{site.name}定时任务已开始：') + '、'.join(job['settings']['keywords']),
+                        self.notice(site.say(f'{site.name}定时任务已开始：') + '、'.join(config.targets(job['settings'])),
                                     key=site.key)
                     except UserError as exc:
                         self.notice(site.say(f'{site.name}定时任务未启动：') + str(exc), 'warn', key=site.key)

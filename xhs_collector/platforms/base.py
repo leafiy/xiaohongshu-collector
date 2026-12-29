@@ -95,6 +95,10 @@ class Platform:
     fuzzy_switch = False
     # Whether search options can be chosen (setting search_filters, see clean_filters and query).
     filter_switch = False
+    # Whether posts can also be collected from chosen authors' profile pages instead of a search
+    # (settings source and authors, see clean_authors and Collector._author_posts).
+    author_source = False
+    max_author_screens = 200  # times a profile page is scrolled for more posts
     query_length = None       # longest query the site takes, options included
     unit = '条'               # what the interval and the batch count: '条' posts or '页' result pages
     batch_word = '采'         # 本批已采 N 条 / 本批已读 N 页
@@ -150,6 +154,18 @@ class Platform:
         """The search options, fully checked; ValueError with a message for the user."""
         return {}
 
+    def clean_authors(self, value):
+        """The authors to collect from (text or a list), fully checked; ValueError with a message
+        for the user. Each is an id or a profile link."""
+        return []
+
+    def author_id(self, author):
+        """The id of an author from clean_authors."""
+        return author
+
+    def author_url(self, author):
+        raise NotImplementedError
+
     def post_url(self, hit):
         return hit['url']
 
@@ -191,7 +207,7 @@ class Platform:
             'card_mode': self.card_mode, 'has_comments': self.has_comments,
             'has_author_profile': self.has_author_profile, 'video_switch': self.video_switch,
             'ip_switch': self.ip_switch, 'fuzzy_switch': self.fuzzy_switch,
-            'filter_switch': self.filter_switch, 'folder': self.folder,
+            'filter_switch': self.filter_switch, 'author_source': self.author_source, 'folder': self.folder,
             'csv_name': self.csv_name, 'comment_csv_name': self.comment_csv_name,
             'sqlite_name': self.sqlite_name, 'mongo_default': self.mongo_default,
             'interval': self.interval, 'safe_interval': self.safe_interval, 'rest': list(self.rest),

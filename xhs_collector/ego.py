@@ -208,7 +208,8 @@ def _outcome(op, output, args, platform):
         raise Blocked(platform.blocked_restriction)
     match = _SEARCH_TIMEOUT.search(output)
     if match:
-        raise BrowserError(f'搜索页 {platform.search_wait} 秒内没有加载出{platform.item}，页面显示：'
+        page = '作者主页' if op == 'author_notes' else '搜索页'
+        raise BrowserError(f'{page} {platform.search_wait} 秒内没有加载出{platform.item}，页面显示：'
                           + match.group(1).strip()[:120])
     if op == 'note' and _UNAVAILABLE.search(output):
         raise NoteUnavailable(f'{platform.item}无法打开')

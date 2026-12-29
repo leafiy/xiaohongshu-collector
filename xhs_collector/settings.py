@@ -19,6 +19,8 @@ COMMON = ('storage', 'data_dir', 'image_dir', 'mongo_uri')
 MIN_INTERVAL = 10       # seconds between two posts (or result pages); hard floor
 MAX_COMMENTS = 200
 MAX_KEYWORDS = 100
+MAX_AUTHORS = 100
+SOURCES = ('keywords', 'authors')   # search for keywords, or read chosen authors' profile pages
 REST_HOURS = (1, 10)
 # Excluding creators (达人): authors with at least this many followers.
 CREATOR_FOLLOWERS = (1, 100_000_000)
@@ -31,7 +33,9 @@ class SettingsError(ValueError):
 
 def platform_defaults(platform):
     return {
+        'source': 'keywords',
         'keywords': [],
+        'authors': [],
         'fuzzy_search': platform.fuzzy_switch,
         'search_filters': platform.clean_filters({}),
         'dedupe': True,
@@ -72,6 +76,27 @@ def run_settings(settings, key):
     flat.update({name: settings[name] for name in COMMON})
     flat['platform'] = key
     return flat
+
+
+def by_author(run):
+    """Whether a run collects chosen authors' posts instead of search results."""
+    return run['source'] == 'authors'
+
+
+def targets(run):
+    """What a run goes through one by one, as shown to the user: its keywords or its authors' ids."""
+    if by_author(run):
+        platform = platforms.get(run['platform'])
+        return [platform.author_id(author) for author in run['authors']]
+    return list(run['keywords'])
+
+
+def missing_target(run):
+    """What to tell the user when a run has no keyword (or author) to collect, else ''."""
+    if targets(run):
+        return ''
+    platform = platforms.get(run['platform'])
+    return platform.say(f'请至少填写一个{platform.name}{"作者" if by_author(run) else "关键词"}')
 
 
 def data_folder(run) -> Path:
@@ -168,12 +193,30 @@ def _filters(platform, value):
         raise SettingsError(str(exc)) from None
 
 
+def _source(platform, value):
+    if value not in SOURCES:
+        raise SettingsError('请选择按关键词或按作者采集')
+    return value if platform.author_source else 'keywords'
+
+
+def _authors(platform, value):
+    try:
+        authors = platform.clean_authors(value)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
+    if len(authors) > MAX_AUTHORS:
+        raise SettingsError(f'作者最多 {MAX_AUTHORS} 个')
+    return authors
+
+
 def _platform_values(platform, values):
     """One platform's settings, fully checked."""
     unit = platform.unit
     rest_low, rest_high = platform.rest_range
     checked = {
+        'source': _source(platform, values['source']),
         'keywords': parse_keywords(values['keywords'], platform.keyword_length),
+        'authors': _authors(platform, values['authors']),
         # Only X offers the choice; elsewhere the site decides how a keyword matches.
         'fuzzy_search': _flag(values['fuzzy_search'], '模糊搜索') and platform.fuzzy_switch,
         'search_filters': _filters(platform, values['search_filters']),

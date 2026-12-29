@@ -5,6 +5,8 @@ time, spaced by the configured interval; scroll for more results until a few scr
 nothing new. Card mode (Weibo and X, see Platform.card_mode): for each keyword, read result page after
 result page, spaced by the interval, and save the posts straight from each page (with ip_location
 on, first asking weibo.com where the page's new posts were sent from, see _card_regions).
+By author (Xiaohongshu, setting `source`): the posts come from the chosen authors' profile pages
+instead of a search, see _author_posts; author screening does not apply to them.
 With author screening on (authors.py), an author not screened before has their profile page
 opened first, in their post's turn, unless the result card or the post itself shows enough
 (Platform.hint_covers); posts by excluded authors are not opened or saved.
@@ -25,7 +27,7 @@ import uuid
 from . import authors, media, platforms, rest
 from .ego import Blocked, Browser, BrowserError, Cancelled, EgoError, NoteUnavailable
 from .platforms.base import minutes_text
-from .settings import image_folder, saves_videos
+from .settings import by_author, image_folder, saves_videos, targets
 from .storage import UPDATED, StorageError, open_store
 from .system import keep_awake
 
@@ -92,7 +94,10 @@ class Collector(threading.Thread):
         self.seen = set()
         self.authors = {}
         self.avatars = {}
-        self.screening = authors.active(settings)
+        self.by_author = by_author(settings)
+        self.walked = set()   # authors whose whole profile page was read in this run
+        # Authors the user chose by hand are never left out.
+        self.screening = authors.active(settings) and not self.by_author
         self.wanted = authors.wanted(settings)
         self.author_cache = authors.AuthorCache(self.platform.key) if self.screening else None
         self.failures = 0
@@ -108,7 +113,7 @@ class Collector(threading.Thread):
             'platform': self.platform.key,
             'run_id': self.run_id, 'origin': origin, 'running': True, 'phase': 'starting',
             'message': '正在准备…', 'keyword': '', 'keyword_index': 0,
-            'keyword_total': len(settings['keywords']), 'keywords': list(settings['keywords']),
+            'source': settings['source'], 'keyword_total': len(targets(settings)), 'keywords': targets(settings),
             'saved': 0, 'updated': 0, 'attempted': 0, 'skipped': 0, 'excluded': 0, 'duplicates': 0, 'failed': 0,
             'pages': 0, 'target': settings['max_notes'], 'total': None, 'interval': settings['interval_seconds'],
             'started_at': started, 'deadline': self.deadline, 'ended_at': None, 'next_at': None,
@@ -227,6 +232,8 @@ class Collector(threading.Thread):
             self.log(f'去重已关闭：以前采过的{p.item}也会重新采集，并用最新数据覆盖原记录')
         if self.screening:
             self.log(f'排除{authors.describe(s, p)}的{p.item}。{p.screen_note(s)}')
+        elif self.by_author and authors.active(s):
+            self.log('按作者采集：指定的作者全部采集，「排除」选项不起作用')
         batch = rest.status(s)
         if batch['cap']:
             self.log(f'分批休息：每{p.batch_verb} {batch["cap"]} {p.unit}休息 {batch["hours"]} 小时，'
@@ -234,17 +241,20 @@ class Collector(threading.Thread):
         else:
             self.log('分批休息已关闭：账号会一直连续采集，长时间运行更容易触发风控', 'warn')
         while True:
-            for index, keyword in enumerate(s['keywords'], 1):
-                self._set(keyword=keyword, keyword_index=index)
-                if p.card_mode:
+            for index, keyword in enumerate(s['authors'] if self.by_author else s['keywords'], 1):
+                self._set(keyword=p.author_id(keyword) if self.by_author else keyword, keyword_index=index)
+                if self.by_author:
+                    self._author_posts(keyword)
+                elif p.card_mode:
                     self._keyword_cards(keyword)
                 else:
                     self._keyword(keyword)
+            what = '作者' if self.by_author else '关键词'
             if not s['repeat']:
-                raise Finished('全部关键词已采集完毕')
-            self.log(f'本轮关键词已采完，{REPEAT_WAIT // 60} 分钟后重新搜索新{p.item}')
+                raise Finished(f'全部{what}已采集完毕')
+            self.log(f'本轮{what}已采完，{REPEAT_WAIT // 60} 分钟后重新{"查看" if self.by_author else "搜索"}新{p.item}')
             self._set(phase='waiting', current=None, next_at=time.time() + REPEAT_WAIT,
-                      message='等待下一轮搜索')
+                      message='等待下一轮采集')
             self._sleep(REPEAT_WAIT)
             self._set(next_at=None)
 
@@ -285,7 +295,7 @@ class Collector(threading.Thread):
         while time.time() < until:
             self._sleep(min(until - time.time(), 60))
         self._set(next_at=None, batch=0)
-        self.log('休息结束，重新搜索后继续采集')
+        self.log(f'休息结束，重新{"打开作者主页" if self.by_author else "搜索"}后继续采集')
         return True
 
     def _failed(self, message):
@@ -363,6 +373,80 @@ class Collector(threading.Thread):
         self._failed(f'搜索「{keyword}」出错：{exc}')
         self._set(phase='waiting', next_at=time.time() + 30, message='搜索出错，30 秒后重试')
         self._sleep(30)
+
+    # ------------------------------------------------------------ chosen authors
+
+    def _author_posts(self, author):
+        """Open an author's profile page and collect the posts it lists, newest first.
+
+        Unlike a search, the list has an end and all of it is wanted: screens showing only posts
+        saved before are scrolled past, so an interrupted run gets to the older ones. Once the
+        whole list was read, later rounds of a repeating run stop at the first few such screens.
+        """
+        p = self.platform
+        uid = name = p.author_id(author)
+        navigate, listed, stale, screens, tries, paced = True, set(), 0, 0, 0, False
+        while screens < p.max_author_screens:
+            self._check()
+            if self._rest_if_due():
+                # Post links from hours ago may have expired: start from the top.
+                navigate, listed, stale, screens = True, set(), 0, 0
+            if navigate:
+                self._pace()
+            elif not paced:
+                self._sleep(random.uniform(3, 6))  # nothing opened since the last scroll
+            screens += 1
+            self._set(phase='searching', current=None, next_at=None,
+                      message=f'正在打开作者「{name}」的主页' if navigate else f'正在加载作者「{name}」的更多{p.item}')
+            if navigate:
+                self._count_page()
+            try:
+                page = self.browser.call('author_notes', 90, uid=uid, url=p.author_url(author), navigate=navigate)
+                if not isinstance(page, dict) or not isinstance(page.get('notes'), list):
+                    raise BrowserError('页面上没有找到作者信息')
+            except BrowserError as exc:
+                tries += 1
+                self._failed(f'作者「{name}」的主页读取失败：{exc}')
+                if tries >= 2:  # a wrong id or a closed account must not end the whole run
+                    self.log(f'跳过作者「{name}」，请检查 ID 是否正确、账号是否还在', 'warn')
+                    return
+                self._set(phase='waiting', next_at=time.time() + 30, message='作者主页读取失败，30 秒后重试')
+                self._sleep(30)
+                navigate, listed, stale = True, set(), 0
+                continue
+            self.failures = tries = 0
+            info = page.get('author')
+            if isinstance(info, dict) and info.get('user_id') == uid:
+                self.authors[uid] = info  # 采集作者主页信息 uses it too
+                name = info.get('nickname') or uid
+                self._set(keyword=name)
+            hits = p.clean_hits(page['notes'])
+            fresh = self._fresh(hits)
+            if navigate:
+                if not hits:
+                    self.log(f'作者「{name}」没有公开的{p.item}，跳过', 'warn')
+                    return
+                self.log(f'作者「{name}」：首屏 {len(hits)} 条，其中 {len(fresh)} 条'
+                         + ('未采集' if self.settings['dedupe'] else '本次待采集（去重已关闭）'))
+            navigate = paced = False
+            ids = {hit['id'] for hit in hits}
+            grew = bool(ids - listed)
+            listed |= ids
+            stale = 0 if fresh or (grew and uid not in self.walked) else stale + 1
+            for hit in fresh:
+                if self._rest_due():
+                    break  # the account rests at the top of the loop, then opens the profile again
+                self._pace()
+                paced = True
+                self._note(hit, '')
+            if self._rest_due():
+                continue
+            if stale >= STALE_SCREENS or (not grew and page.get('more') is False):
+                self.walked.add(uid)
+                self.log(f'作者「{name}」的{p.item}已全部看完，主页共列出 {len(listed)} 条' if page.get('more') is False
+                         else f'作者「{name}」暂时没有更多新{p.item}')
+                return
+        self.log(f'作者「{name}」的主页已加载 {p.max_author_screens} 屏，换下一位作者')
 
     def _fresh(self, hits):
         unseen = {hit['id'] for hit in hits} - self.seen

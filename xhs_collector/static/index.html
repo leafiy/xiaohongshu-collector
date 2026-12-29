@@ -299,7 +299,16 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
   <div class="column settings-column">
     <section class="card">
       <h2>采集什么</h2>
-      <label class="field">
+      <div id="sourceRow" class="inline ticks">
+        <label><input type="radio" name="source" value="keywords" data-setting checked> 按关键词搜索</label>
+        <label><input type="radio" name="source" value="authors" data-setting> 按作者采集</label>
+      </div>
+      <label id="authorsRow" class="field">
+        <span>作者（每行一个 ID 或主页网址，按顺序采集）</span>
+        <textarea id="authors" data-setting rows="3" spellcheck="false" placeholder="例如：&#10;https://www.xiaohongshu.com/user/profile/…"></textarea>
+        <span class="hint">在小红书网页版打开作者主页，复制地址栏里的网址即可；只填 /user/profile/ 后面的 24 位 ID 也行。小红书号和 xhslink.com 短链接不能用</span>
+      </label>
+      <label id="keywordsRow" class="field">
         <span>关键词（每行一个，按顺序采集）</span>
         <textarea id="keywords" data-setting rows="3" spellcheck="false" placeholder="例如：&#10;成都美食&#10;露营装备"></textarea>
       </label>
@@ -359,6 +368,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <input id="dedupe" data-setting type="checkbox">
         <span><b>去重</b><small id="dedupeHint"></small></span>
       </label>
+      <div id="screenBox">
       <div class="divider"></div>
       <label class="check">
         <input id="exclude_creators" data-setting type="checkbox">
@@ -377,6 +387,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <span><b id="officialLabel">排除官方认证号</b><small id="officialHint"></small></span>
       </label>
       <p id="screenHint" class="hint" hidden></p>
+      </div>
     </section>
 
     <section class="card">
@@ -731,6 +742,11 @@ function storageValue() {
   const checked = document.querySelector('input[name="storage"]:checked');
   return checked ? checked.value : 'csv';
 }
+// What to collect: 'keywords' (search) or 'authors' (their profile pages, where the platform has it).
+function sourceValue() {
+  const checked = document.querySelector('input[name="source"]:checked');
+  return checked && (site() || {}).author_source ? checked.value : 'keywords';
+}
 function number(id) {
   const value = $(id).valueAsNumber;
   return Number.isFinite(value) ? value : null;
@@ -761,7 +777,9 @@ function fillFilters(values) {
 }
 function readPlatform() {
   return {
+    source: sourceValue(),
     keywords: $('keywords').value,
+    authors: $('authors').value,
     fuzzy_search: $('fuzzy_search').checked,
     search_filters: (site() || {}).filter_switch ? readFilters() : {},
     dedupe: $('dedupe').checked,
@@ -807,6 +825,8 @@ function fillForm() {
   if (!ui.draft || !p) return;
   const s = ui.draft.platforms[ui.tab];
   $('keywords').value = Array.isArray(s.keywords) ? s.keywords.join('\n') : s.keywords;
+  $('authors').value = Array.isArray(s.authors) ? s.authors.join('\n') : s.authors || '';
+  document.querySelector(`input[name="source"][value="${s.source === 'authors' ? 'authors' : 'keywords'}"]`).checked = true;
   $('fuzzy_search').checked = !!s.fuzzy_search;
   fillFilters(s.search_filters || {});
   $('dedupe').checked = s.dedupe;
@@ -853,6 +873,7 @@ function joinPath(base, ...names) {
 function platformTexts(p) {
   const t = TEXT[p.key];
   const card = p.unit === '页';
+  $('sourceRow').hidden = !p.author_source;
   $('fuzzyRow').hidden = !p.fuzzy_switch;
   $('filterBox').hidden = !p.filter_switch;
   $('fuzzyHint').textContent = t.fuzzy || '';
@@ -871,7 +892,6 @@ function platformTexts(p) {
     + '停止后再开始不会清零，账号停采满休息时长后才从 0 重新计数。';
   $('restOffWarn').textContent = '关闭后，无论间隔多长，账号都会一直连续采集，长时间挂机更容易触发风控。'
     + `推荐开启：每${p.batch_verb} ${p.rest[0]} ${p.unit}休息 ${p.rest[1]} 小时。`;
-  $('repeatHint').textContent = `全部关键词采完后，每 10 分钟重新搜索一次新${p.item}`;
   [$('imagesLabel').textContent, $('imagesHint').textContent] = t.images;
   $('videosRow').hidden = !p.video_switch;
   $('videosHint').textContent = t.videos || '';
@@ -925,6 +945,12 @@ function syncForm() {
   if (!p) return;
   const t = TEXT[p.key];
   previewQueries();
+  const byAuthor = sourceValue() === 'authors';
+  $('authorsRow').hidden = !byAuthor;
+  $('keywordsRow').hidden = byAuthor;
+  $('screenBox').hidden = byAuthor;  // authors chosen by hand are never left out
+  $('repeatHint').textContent = byAuthor ? `全部作者采完后，每 10 分钟重新查看一次有没有新${p.item}`
+    : `全部关键词采完后，每 10 分钟重新搜索一次新${p.item}`;
   const storage = storageValue();
   $('mongoBox').hidden = storage !== 'mongo';
   $('fileHint').textContent = storage === 'mongo' ? 'MongoDB 模式下这里只用于存放图片和视频（未单独设置保存位置时）'
@@ -1103,7 +1129,7 @@ function renderRun(d) {
   $('restartBox').hidden = !d.restart_needed[ui.tab];
 
   const [label, tone] = runBadge(d, ui.tab);
-  const message = run ? (running ? run.message || '' : run.result || '') : zh(`填好${p.name}的关键词后点「开始采集」`);
+  const message = run ? (running ? run.message || '' : run.result || '') : zh(`填好${p.name}的${sourceValue() === 'authors' ? '作者' : '关键词'}后点「开始采集」`);
   $('phase').className = 'badge ' + tone;
   $('phase').textContent = label;
   $('runMessage').textContent = message;
@@ -1114,7 +1140,7 @@ function renderRun(d) {
   $('statTotal').textContent = total === null || total === undefined ? (count.busy ? '…' : '—') : String(total);
 
   $('runDetail').textContent = run ? [
-    run.keyword ? `关键词「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
+    run.keyword ? `${run.source === 'authors' ? '作者' : '关键词'}「${run.keyword}」${run.keyword_index}/${run.keyword_total}` : '',
     run.pages ? `已读 ${run.pages} 页` : '',
     run.batch_cap ? `账号本批 ${run.batch}/${run.batch_cap}` : '',
     `尝试 ${run.attempted}`, `跳过 ${run.skipped}`, `失败 ${run.failed}`,
@@ -1206,7 +1232,7 @@ function renderJobs(d) {
     const limits = [job.max_notes ? `最多 ${job.max_notes} 条` : '', job.duration_minutes ? `运行 ${job.duration_minutes} 分钟` : '']
       .filter(Boolean).join('，');
     const row = el('li', 'job');
-    row.append(el('span', null, `${siteName(job.platform)} · ${dateTime(job.at)} · ${job.keywords.join('、')}${limits ? ' · ' + limits : ''}`));
+    row.append(el('span', null, `${siteName(job.platform)} · ${dateTime(job.at)} · ${job.source === 'authors' ? '作者 ' : ''}${job.keywords.join('、')}${limits ? ' · ' + limits : ''}`));
     const cancel = el('button', 'btn small', '取消');
     cancel.type = 'button';
     cancel.onclick = () => busy(cancel, async () => { await api('/api/schedule/cancel', { id: job.id }); await refresh(); });

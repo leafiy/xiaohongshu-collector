@@ -61,6 +61,78 @@ async function searchNotes() {
   }
 }
 
+// Lists the notes on an author's profile page (its first tab, 笔记) in the first tab of the space.
+// Without `navigate` the page already open is scrolled for the next batch of about 30.
+async function authorNotes() {
+  const [page] = await tabs(2);
+  // The page's own data holds every note loaded so far and whether more follow; the cards cover
+  // for it should its shape change. Other people's notes the page may recommend are left out.
+  const read = () => page.evaluate((uid) => {
+    const plain = (x) => x?.value ?? x;
+    const user = window.__INITIAL_STATE__?.user;
+    const shown = plain(user?.currentPageUserId);
+    const own = !shown || shown === uid;
+    const found = new Map();
+    const add = (id, token, author) => {
+      if (!/^[0-9a-f]{24}$/.test(id || "") || !token || found.has(id)) return;
+      found.set(id, {
+        id,
+        url: "https://www.xiaohongshu.com/explore/" + id + "?xsec_token=" + encodeURIComponent(token) + "&xsec_source=pc_user",
+        user_id: uid,
+        profile: "https://www.xiaohongshu.com/user/profile/" + uid,
+        author: author || "",
+      });
+    };
+    const list = own ? plain(plain(user?.notes)?.[0]) : null;
+    for (const item of Array.isArray(list) ? list : []) {
+      const card = item?.noteCard;
+      add(item?.id || card?.noteId, item?.xsecToken || card?.xsecToken, card?.user?.nickname || card?.user?.nickName);
+    }
+    for (const card of document.querySelectorAll("section.note-item")) {
+      const cover = card.querySelector("a.cover");
+      const author = card.querySelector('a.author[href*="/user/profile/"]');
+      if (!cover || (author && author.pathname.split("/").pop() !== uid)) continue;
+      add(cover.pathname.split("/").pop(), new URLSearchParams(cover.search).get("xsec_token"),
+        author?.querySelector(".name")?.innerText.trim());
+    }
+    const query = own ? plain(plain(user?.noteQueries)?.[0]) : null;
+    return {
+      notes: [...found.values()],
+      more: typeof query?.hasMore === "boolean" ? query.hasMore : null,
+      empty: /还没有发布任何内容/.test(document.body.innerText),
+    };
+  }, input.uid);
+
+  const continuing = !input.navigate && await page.evaluate((uid) =>
+    location.pathname.startsWith("/user/profile/") && location.pathname.split("/").pop() === uid, input.uid);
+  let before = 0;
+  if (!continuing) {
+    await page.goto(input.url);
+  } else {
+    await gate(page);
+    before = (await read()).notes.length;
+    // The page loads more on a scroll event, which needs some way to go: up a little, then down.
+    await page.evaluate(() => window.scrollBy(0, -400));
+    await delay(400);
+    await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight));
+  }
+  const deadline = Date.now() + (continuing ? 8000 : 20000);
+  while (true) {
+    await delay(1000);
+    await gate(page);
+    const state = await read();
+    const late = Date.now() >= deadline;
+    if (continuing ? state.notes.length > before || state.more === false || late : state.notes.length || state.empty) {
+      return { notes: state.notes, more: state.more, author: continuing ? null : await profileInfo(page) };
+    }
+    if (late) {
+      const shown = await page.evaluate(() =>
+        (location.pathname + " " + document.body.innerText).replace(/\s+/g, " ").trim().slice(0, 120));
+      throw stop("search_timeout|" + shown);
+    }
+  }
+}
+
 async function readNote() {
   const [, page] = await tabs(2);
   await page.goto(input.url);
@@ -204,6 +276,11 @@ async function readAuthor() {
   await page.goto(input.url);
   await delay(1800);
   await gate(page);
+  return await profileInfo(page);
+}
+
+// What the profile page open in `page` says about its author.
+async function profileInfo(page) {
   return await page.evaluate(() => {
     const root = document.querySelector(".user-info");
     if (!root) return null;
@@ -263,6 +340,6 @@ async function loginOpen() {
 }
 
 const OPS = {
-  search: searchNotes, note: readNote, comments: readComments, author: readAuthor,
+  search: searchNotes, note: readNote, comments: readComments, author: readAuthor, author_notes: authorNotes,
   login: loginState, login_open: loginOpen,
 };

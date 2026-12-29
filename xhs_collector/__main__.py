@@ -68,7 +68,12 @@ def run_in_terminal(args):
     site = platforms.get(args.platform)
     overrides = {}
     if args.keyword:
-        overrides['keywords'] = args.keyword
+        overrides.update(source='keywords', keywords=args.keyword)
+    if args.author:
+        if not site.author_source:
+            print(site.say(f'{site.name}不支持按作者采集。'))
+            return 2
+        overrides.update(source='authors', authors=args.author)
     for key, value in (('max_notes', args.max), ('duration_minutes', args.minutes),
                        ('interval_seconds', args.interval)):
         if value is not None:
@@ -79,8 +84,9 @@ def run_in_terminal(args):
         print(exc)
         return 2
     current = settings.run_settings(saved, site.key)
-    if not current['keywords']:
-        print(site.say(f'请用 -k 指定关键词，或先在网页控制台保存{site.name}的关键词。'))
+    if settings.missing_target(current):
+        print(settings.missing_target(current) + ('：用 -a 指定' if settings.by_author(current) else '：用 -k 指定')
+              + '，或先在网页控制台保存。')
         return 2
     if not ego.find_ego():
         print(ego.MISSING)
@@ -88,7 +94,7 @@ def run_in_terminal(args):
     if current['interval_seconds'] < site.safe_interval:
         print(site.say(f'注意：采集间隔 {current["interval_seconds"]} 秒，低于 {minutes_text(site.safe_interval)}，'
                        f'可能触发{site.name}风控。'))
-    print(site.say(f'开始采集{site.name}：') + '、'.join(current['keywords']) + '。按 Ctrl+C 停止。', flush=True)
+    print(site.say(f'开始采集{site.name}：') + '、'.join(settings.targets(current)) + '。按 Ctrl+C 停止。', flush=True)
     collector = Collector(current, origin='terminal')
     collector.start()
     try:
@@ -258,7 +264,10 @@ def main(argv=None):
     terminal = commands.add_parser('run', help='不开网页，按已保存的设置直接在终端采集（关闭终端会停止）')
     terminal.add_argument('-p', '--platform', choices=PLATFORM_KEYS, default='xhs',
                           help='采集哪个平台：xhs 小红书（默认）、weibo 微博、instagram、x')
-    terminal.add_argument('-k', '--keyword', action='append', help='关键词，可重复多次；不填则用已保存的关键词')
+    chosen = terminal.add_mutually_exclusive_group()
+    chosen.add_argument('-a', '--author', action='append',
+                        help='只采这位作者的笔记：作者 ID 或主页网址（网址要加引号），可重复多次，仅小红书')
+    chosen.add_argument('-k', '--keyword', action='append', help='关键词，可重复多次；不填则用已保存的关键词')
     terminal.add_argument('--max', type=int, help='最多采集多少条（0 不限）')
     terminal.add_argument('--minutes', type=int, help='最长运行多少分钟（0 不限）')
     terminal.add_argument('--interval', type=int, help='每条（微博和 X 为每页）间隔秒数')
