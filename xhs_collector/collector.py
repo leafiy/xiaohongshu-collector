@@ -2,7 +2,7 @@
 
 Flow (Xiaohongshu, Instagram): for each keyword, search, then open the unseen posts one at a
 time, spaced by the configured interval; scroll for more results until a few screens bring
-nothing new. Card mode (Weibo, see Platform.card_mode): for each keyword, read result page after
+nothing new. Card mode (Weibo and X, see Platform.card_mode): for each keyword, read result page after
 result page, spaced by the interval, and save the posts straight from each page (with ip_location
 on, first asking weibo.com where the page's new posts were sent from, see _card_regions).
 With author screening on (authors.py), an author not screened before has their profile page
@@ -216,8 +216,11 @@ class Collector(threading.Thread):
             self.log(p.say(f'采集间隔 {s["interval_seconds"]} 秒，低于 {minutes_text(p.safe_interval)}，'
                            f'可能触发{p.name}风控'), 'warn')
         if p.card_mode:
-            self.log(f'{p.name}直接从搜索结果页保存，不逐条打开：采集间隔和分批休息都按读取的页数计算'
-                     '（每页约 20 条）')
+            self.log(p.say(f'{p.name}直接从搜索结果页保存，不逐条打开：采集间隔和分批休息都按读取的页数计算'
+                           '（每页约 20 条）'))
+        if p.fuzzy_switch:
+            self.log('模糊搜索已开启：帖子里有关键词的每个词就算匹配，不要求连在一起' if s['fuzzy_search']
+                     else '模糊搜索已关闭：只搜索与关键词完全一致的说法')
         if not s['dedupe']:
             self.log(f'去重已关闭：以前采过的{p.item}也会重新采集，并用最新数据覆盖原记录')
         if self.screening:
@@ -346,7 +349,8 @@ class Collector(threading.Thread):
 
     def _search(self, keyword, navigate):
         try:
-            hits = self.browser.call('search', 90, kw=keyword, navigate=navigate, scroll=not navigate)
+            hits = self.browser.call('search', 90, kw=self.platform.query(keyword, self.settings),
+                                     navigate=navigate, scroll=not navigate)
         except BrowserError as exc:
             self._search_failed(keyword, exc)
             return None
@@ -380,7 +384,7 @@ class Collector(threading.Thread):
         self.next_at = time.time() + self.settings['interval_seconds'] * random.uniform(0.85, 1.15)
         self._set(next_at=None)
 
-    # ------------------------------------------------------------ card mode (Weibo)
+    # ------------------------------------------------------------ card mode (Weibo, X)
 
     def _keyword_cards(self, keyword):
         """Read the keyword's result pages one by one and save the posts they show."""
@@ -417,12 +421,13 @@ class Collector(threading.Thread):
                 self.log(f'「{keyword}」连续 {stale} 页没有新{p.item}，换下一个关键词')
                 return
             number += 1
-        self.log(f'「{keyword}」已读完 {p.max_screens} 页结果（{p.name}最多显示这么多），换下一个关键词')
+        capped = f'（{p.name}最多显示这么多）' if p.screens_capped_by_site else ''
+        self.log(f'「{keyword}」已读完 {p.max_screens} 页结果{capped}，换下一个关键词')
 
     def _search_page(self, keyword, number):
         """(hits, whether this is the last page), or None if the page failed to load."""
         try:
-            page = self.browser.call('search', 90, kw=keyword, page=number)
+            page = self.browser.call('search', 90, kw=self.platform.query(keyword, self.settings), page=number)
         except BrowserError as exc:
             self._search_failed(keyword, exc)
             return None
@@ -442,7 +447,7 @@ class Collector(threading.Thread):
         p = self.platform
         wanted = [hit for hit in hits if hit['id'] not in self.seen and hit['bid']
                   and not (self.screening and self._judge(hit['user_id'], hit['profile'], load=False,
-                                                          hint={'verified': hit['verified']}))]
+                                                          hint=p.card_hint(hit)))]
         if not wanted:
             return
         self._set(phase='collecting', current=None, message=f'正在读取 {len(wanted)} 条{p.item}的发布 IP 属地')
@@ -494,7 +499,7 @@ class Collector(threading.Thread):
         by itself when it covers the switches that are on; otherwise the author's profile page
         is opened once, at the collecting pace, and counts toward the account's batch."""
         uid, profile = hit['user_id'], hit['profile']
-        hint = {'verified': hit['verified']}
+        hint = self.platform.card_hint(hit)
         why = self._judge(uid, profile, load=False, hint=hint)
         if why is None and uid and profile:
             self._rest_if_due()
@@ -505,7 +510,7 @@ class Collector(threading.Thread):
         if why == '':
             return False
         self.seen.add(hit['id'])
-        self._left_out(hit['id'], uid, hit['author'] or uid, why)
+        self._left_out(hit['id'], uid, hit['author'] or uid, why, hint.get('followers'))
         return True
 
     # ------------------------------------------------------------ author screening
@@ -566,14 +571,15 @@ class Collector(threading.Thread):
         self.authors[uid] = page  # 采集作者主页信息 uses it too
         return authors.reason(self.settings, self.author_cache.put(uid, page), p)
 
-    def _left_out(self, post_id, uid, name, why):
+    def _left_out(self, post_id, uid, name, why, followers=None):
         item = self.platform.item
         if why is None:
             self._bump('skipped')
             self.log(f'{item} {post_id} 先跳过：没能确认作者「{name}」是否需要排除，以后采集时会再试', 'warn')
             return
         self._bump('excluded')
-        followers = (self.author_cache.get(uid) or {}).get('followers') if uid else None
+        if followers is None and uid:
+            followers = (self.author_cache.get(uid) or {}).get('followers')
         creator = why == self.platform.reasons['creator']
         fans = f'（粉丝 {authors.follower_text(followers)}）' if creator and followers is not None else ''
         self.log(f'跳过{why}「{name}」{fans}的{item}')

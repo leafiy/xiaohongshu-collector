@@ -1,5 +1,5 @@
 // Runs inside `ego-browser nodejs` (ego lite). Python sends `const input = {...};`, this file, the
-// site's file (xhs.js, weibo.js or instagram.js: its operations in OPS) and run.js, then reads the
+// site's file (xhs.js, weibo.js, instagram.js or x.js: its operations in OPS) and run.js, then reads the
 // single `XHS_RESULT:<base64 JSON>` line printed at the end.
 // Stop markers are built by concatenation so they never appear verbatim in echoed source.
 const SPACE = input.space;

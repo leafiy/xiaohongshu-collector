@@ -1,6 +1,6 @@
 """What differs between the sites the collector reads.
 
-Each site is one Platform (see xhs.py, weibo.py, instagram.py): its names, ego lite task spaces,
+Each site is one Platform (see xhs.py, weibo.py, instagram.py, x.py): its names, ego lite task spaces,
 page script, id formats, files, CSV columns, image hosts, default pace and the texts shown to
 the user. The collector, storage, settings and console look everything site-specific up here.
 """
@@ -89,11 +89,16 @@ class Platform:
     # Whether the place a post was sent from (IP属地) can be recorded: setting ip_location, on by
     # default. Saved as the place alone (四川, 美国), '' when the site shows none.
     ip_switch = False
+    keyword_length = 50       # longest keyword accepted, in characters
+    # Whether keywords can be searched loosely or as an exact phrase: setting fuzzy_search, on by
+    # default (see query). The other sites match loosely by themselves and offer no choice.
+    fuzzy_switch = False
     unit = '条'               # what the interval and the batch count: '条' posts or '页' result pages
     batch_word = '采'         # 本批已采 N 条 / 本批已读 N 页
     batch_verb = '采集'       # 每采集 N 条 / 每读取 N 页
     next_text = '采集下一条'   # what comes after the interval
     max_screens = 60          # result screens (or pages) per keyword
+    screens_capped_by_site = True   # card mode: max_screens is all the site shows, not our own limit
     search_wait = 20          # seconds the page script waits for search results (see drivers/)
 
     # Files: folder inside the data folder ('' is the data folder itself)
@@ -134,6 +139,10 @@ class Platform:
         """The search results the collector can use, with the author fields checked."""
         raise NotImplementedError
 
+    def query(self, keyword, settings):
+        """What to type into the site's search for a keyword."""
+        return keyword
+
     def post_url(self, hit):
         return hit['url']
 
@@ -144,6 +153,10 @@ class Platform:
     def note_hint(self, doc):
         """Screening facts an opened post shows about its author, or None."""
         return None
+
+    def card_hint(self, hit):
+        """Screening facts a search result card shows about its author (card mode)."""
+        return {'verified': hit['verified']}
 
     def card_doc(self, hit):
         """The post to save from a search result card (card mode)."""
@@ -170,7 +183,7 @@ class Platform:
             'batch_word': self.batch_word, 'batch_verb': self.batch_verb, 'next_text': self.next_text,
             'card_mode': self.card_mode, 'has_comments': self.has_comments,
             'has_author_profile': self.has_author_profile, 'video_switch': self.video_switch,
-            'ip_switch': self.ip_switch, 'folder': self.folder,
+            'ip_switch': self.ip_switch, 'fuzzy_switch': self.fuzzy_switch, 'folder': self.folder,
             'csv_name': self.csv_name, 'comment_csv_name': self.comment_csv_name,
             'sqlite_name': self.sqlite_name, 'mongo_default': self.mongo_default,
             'interval': self.interval, 'safe_interval': self.safe_interval, 'rest': list(self.rest),

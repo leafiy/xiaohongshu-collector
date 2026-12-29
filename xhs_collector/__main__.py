@@ -249,7 +249,7 @@ def main(argv=None):
 
     parser = argparse.ArgumentParser(
         prog='xhs-collector', parents=[web_options],
-        description='小红书采集器（小红书、微博、Instagram）。不带命令时在后台启动网页控制台，关闭终端后继续运行。')
+        description='小红书采集器（小红书、微博、Instagram、X）。不带命令时在后台启动网页控制台，关闭终端后继续运行。')
     parser.add_argument('--version', action='version', version=f'xhs-collector {__version__}')
     commands = parser.add_subparsers(dest='command', metavar='命令')
     commands.add_parser('web', parents=[web_options], help='在后台启动网页控制台（默认）')
@@ -257,11 +257,11 @@ def main(argv=None):
     commands.add_parser('check', help='检查 Python 依赖、ego lite 和数据存储')
     terminal = commands.add_parser('run', help='不开网页，按已保存的设置直接在终端采集（关闭终端会停止）')
     terminal.add_argument('-p', '--platform', choices=PLATFORM_KEYS, default='xhs',
-                          help='采集哪个平台：xhs 小红书（默认）、weibo 微博、instagram')
+                          help='采集哪个平台：xhs 小红书（默认）、weibo 微博、instagram、x')
     terminal.add_argument('-k', '--keyword', action='append', help='关键词，可重复多次；不填则用已保存的关键词')
     terminal.add_argument('--max', type=int, help='最多采集多少条（0 不限）')
     terminal.add_argument('--minutes', type=int, help='最长运行多少分钟（0 不限）')
-    terminal.add_argument('--interval', type=int, help='每条（微博为每页）间隔秒数')
+    terminal.add_argument('--interval', type=int, help='每条（微博和 X 为每页）间隔秒数')
     args = parser.parse_args(argv)
 
     if args.command == 'check':

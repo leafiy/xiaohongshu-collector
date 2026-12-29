@@ -1,8 +1,8 @@
 """The sites the collector reads, in the order the console shows them."""
-from . import instagram, weibo, xhs
+from . import instagram, weibo, x, xhs
 
-ORDER = ('xhs', 'weibo', 'instagram')
-PLATFORMS = {module.PLATFORM.key: module.PLATFORM for module in (xhs, weibo, instagram)}
+ORDER = ('xhs', 'weibo', 'instagram', 'x')
+PLATFORMS = {module.PLATFORM.key: module.PLATFORM for module in (xhs, weibo, instagram, x)}
 
 
 def get(key):

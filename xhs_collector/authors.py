@@ -1,13 +1,14 @@
 """Author screening: leave out posts by creators (达人), enterprise accounts or verified
 accounts, as the user chose in the settings. Each site names the last two its own way
 (Platform.reasons): Weibo's blue V organisations and verified people, Instagram's business
-accounts and blue ticks.
+accounts and blue ticks, X's gold or grey badges and blue ones.
 
 Xiaohongshu's search results show neither follower counts nor verification badges, so the
 collector opens an author's profile page once. Weibo's result cards and Instagram's posts show
 the badge (Platform.hint_covers), so only follower counts, and Instagram's business accounts,
-need the profile page. What screening needs from it is kept for a week in a file per site in
-the app folder (authors.json for Xiaohongshu, authors-<site>.json for the others): the same
+need the profile page; X's results hold both. What screening needs from it is kept for a week
+in a file per site in the app folder (authors.json for Xiaohongshu, authors-<site>.json for the
+others): the same
 authors turn up under many keywords and in every run, and each profile page opened is one more
 page view for the site's risk control.
 """

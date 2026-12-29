@@ -1,7 +1,7 @@
 """Account rest: after a batch the account stops collecting for some hours.
 
 Whatever the collection interval, opening post after post for hours draws a site's risk
-control. So every post (on Weibo: every result page) the logged-in account opens is counted, and
+control. So every post (on Weibo and X: every result page) the logged-in account opens is counted, and
 once a batch is full the collector pauses until the account has rested for the configured time.
 
 The count belongs to the account, not to a run: one ego lite profile per computer means one

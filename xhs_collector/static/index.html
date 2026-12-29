@@ -250,7 +250,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 <header class="topbar">
   <div>
     <h1>小红书采集器</h1>
-    <p class="subtitle">小红书 · 微博 · Instagram 采集控制台 <span id="version"></span><span id="lanUrl"></span></p>
+    <p class="subtitle">小红书 · 微博 · Instagram · X 采集控制台 <span id="version"></span><span id="lanUrl"></span></p>
   </div>
   <div class="chips">
     <span id="egoChip" class="chip">正在检测 ego lite</span>
@@ -277,7 +277,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
 <section id="egoBanner" class="banner err" hidden>
   <div>
     <strong>未检测到 ego lite，暂时无法开始采集</strong>
-    <p>本工具通过 ego lite 浏览器打开小红书、微博、Instagram 页面。请先下载安装，<span id="egoHint"></span></p>
+    <p>本工具通过 ego lite 浏览器打开小红书、微博、Instagram、X 页面。请先下载安装，<span id="egoHint"></span></p>
   </div>
   <div class="buttons">
     <a id="egoDownload" class="btn primary" href="https://lite.ego.app/download" target="_blank" rel="noreferrer">下载 ego lite</a>
@@ -294,6 +294,10 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
       <label class="field">
         <span>关键词（每行一个，按顺序采集）</span>
         <textarea id="keywords" data-setting rows="3" spellcheck="false" placeholder="例如：&#10;成都美食&#10;露营装备"></textarea>
+      </label>
+      <label id="fuzzyRow" class="check">
+        <input id="fuzzy_search" data-setting type="checkbox">
+        <span><b>模糊搜索</b><small id="fuzzyHint"></small></span>
       </label>
       <label class="check">
         <input id="dedupe" data-setting type="checkbox">
@@ -412,7 +416,7 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <label><input type="radio" name="storage" value="sqlite" data-setting><span>SQLite</span></label>
         <label><input type="radio" name="storage" value="mongo" data-setting><span>MongoDB</span></label>
       </div>
-      <p class="hint" style="margin:-6px 0 12px">存储方式和保存位置三个平台共用，各平台的数据分开存放</p>
+      <p class="hint" style="margin:-6px 0 12px">存储方式和保存位置各平台共用，各平台的数据分开存放</p>
       <div class="field">
         <span>数据保存位置</span>
         <div class="path">
@@ -580,8 +584,20 @@ const TEXT = {
     images: ['下载图片和视频', '帖子的全部图片保存到本地；Reels 另存搜索页播放的那段视频'],
     login: '采集前请在 ego lite 中登录 Instagram。登录在运行本程序的电脑上完成；国内网络需要先在这台电脑上开好代理。',
   },
+  x: {
+    fuzzy: '一行里用空格隔开几个词，帖子里都出现就算匹配，先后和位置不限：「成都 火锅」能搜到「在成都吃了顿火锅」。关闭后整行当作一个短语，只搜一字不差的帖子',
+    enterprise: ['排除机构认证号', '名字后带金标的企业、机构账号和带灰标的政府账号'],
+    official: ['排除蓝标认证号', '名字后带蓝标的账号，开通 X Premium 的普通用户也算'],
+    screen: () => '粉丝数和认证标在搜索结果里就有，不用打开作者主页',
+    risk: '搜索受限、要求验证，严重时账号会被冻结',
+    restTip: ['默认 ', '100 页 + 5 小时', '（约 2000 条）：偏保守的设置，可按账号情况调整'],
+    restButton: '恢复默认',
+    images: ['下载图片', '帖子的图片保存到本地；视频和动图保存封面'],
+    videos: '另存帖子里的视频和动图（MP4），文件较大',
+    login: '采集前请在 ego lite 中登录 X。登录在运行本程序的电脑上完成；国内网络需要先在这台电脑上开好代理。',
+  },
 };
-const TYPES = { video: '视频', image: '图片', text: '文字', carousel: '多图', reel: 'Reels' };
+const TYPES = { video: '视频', image: '图片', text: '文字', carousel: '多图', reel: 'Reels', gif: '动图' };
 
 async function api(path, body) {
   const init = body === undefined
@@ -674,6 +690,7 @@ function readCommon() {
 function readPlatform() {
   return {
     keywords: $('keywords').value,
+    fuzzy_search: $('fuzzy_search').checked,
     dedupe: $('dedupe').checked,
     exclude_creators: $('exclude_creators').checked,
     creator_followers: number('creator_followers'),
@@ -717,6 +734,7 @@ function fillForm() {
   if (!ui.draft || !p) return;
   const s = ui.draft.platforms[ui.tab];
   $('keywords').value = Array.isArray(s.keywords) ? s.keywords.join('\n') : s.keywords;
+  $('fuzzy_search').checked = !!s.fuzzy_search;
   $('dedupe').checked = s.dedupe;
   $('exclude_creators').checked = s.exclude_creators;
   $('creator_followers').value = s.creator_followers;
@@ -761,6 +779,8 @@ function joinPath(base, ...names) {
 function platformTexts(p) {
   const t = TEXT[p.key];
   const card = p.unit === '页';
+  $('fuzzyRow').hidden = !p.fuzzy_switch;
+  $('fuzzyHint').textContent = t.fuzzy || '';
   $('dedupeHint').textContent = `跳过以前采过的${p.item}。关闭后会重新采集，并用最新数据覆盖原记录`;
   $('creatorHint').textContent = `不采粉丝多的作者发的${p.item}`;
   [$('enterpriseLabel').textContent, $('enterpriseHint').textContent] = t.enterprise;

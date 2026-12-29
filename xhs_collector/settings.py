@@ -32,6 +32,7 @@ class SettingsError(ValueError):
 def platform_defaults(platform):
     return {
         'keywords': [],
+        'fuzzy_search': platform.fuzzy_switch,
         'dedupe': True,
         'exclude_creators': False,
         'creator_followers': DEFAULT_CREATOR_FOLLOWERS,
@@ -128,7 +129,7 @@ def _folder(value, label, required=True):
     return str(path)
 
 
-def parse_keywords(value):
+def parse_keywords(value, longest=50):
     """Accept a list, or text with one keyword per line (commas and semicolons also separate)."""
     if isinstance(value, str):
         value = re.split(r'[\r\n,，;；]+', value)
@@ -141,8 +142,8 @@ def parse_keywords(value):
         item = ' '.join(item.split())
         if not item or item in keywords:
             continue
-        if len(item) > 50 or not item.isprintable():
-            raise SettingsError(f'关键词「{item[:20]}」过长或含有特殊字符（每个不超过 50 字）')
+        if len(item) > longest or not item.isprintable():
+            raise SettingsError(f'关键词「{item[:20]}」过长或含有特殊字符（每个不超过 {longest} 字）')
         keywords.append(item)
     if len(keywords) > MAX_KEYWORDS:
         raise SettingsError(f'关键词最多 {MAX_KEYWORDS} 个')
@@ -164,7 +165,9 @@ def _platform_values(platform, values):
     unit = platform.unit
     rest_low, rest_high = platform.rest_range
     return {
-        'keywords': parse_keywords(values['keywords']),
+        'keywords': parse_keywords(values['keywords'], platform.keyword_length),
+        # Only X offers the choice; elsewhere the site decides how a keyword matches.
+        'fuzzy_search': _flag(values['fuzzy_search'], '模糊搜索') and platform.fuzzy_switch,
         'dedupe': _flag(values['dedupe'], '去重'),
         'exclude_creators': _flag(values['exclude_creators'], '排除达人'),
         'creator_followers': _integer(values['creator_followers'], *CREATOR_FOLLOWERS, '达人粉丝数'),
@@ -180,11 +183,11 @@ def _platform_values(platform, values):
         'download_images': _flag(values['download_images'], '下载图片'),
         # Instagram has no video switch: its videos come with the images, see saves_videos().
         'download_videos': _flag(values['download_videos'], '保存视频') and platform.video_switch,
-        # Weibo and Instagram are collected without comments or the author's profile.
+        # Weibo, Instagram and X are collected without comments or the author's profile.
         'comments': _flag(values['comments'], '采集评论') and platform.has_comments,
         'comment_limit': _integer(values['comment_limit'], 1, MAX_COMMENTS, f'每条{platform.item}的评论数'),
         'author_profile': _flag(values['author_profile'], '作者主页信息') and platform.has_author_profile,
-        # Instagram shows no IP location.
+        # Instagram and X show no IP location of a post.
         'ip_location': _flag(values['ip_location'], '记录发布 IP 属地') and platform.ip_switch,
         'mongo_collection': _collection(values['mongo_collection']),
     }

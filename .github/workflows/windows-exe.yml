@@ -67,7 +67,7 @@ jobs:
             $state = Invoke-RestMethod "$base/api/state"
             if ($state.launcher -ne 'xiaohongshu-collector-windows.exe') { throw "launcher: $($state.launcher)" }
             if ($state.ego.installed) { throw 'ego lite should not be found here' }
-            if ($state.platforms.Count -ne 3) { throw "platforms: $($state.platforms.Count)" }
+            if ($state.platforms.Count -ne 4) { throw "platforms: $($state.platforms.Count)" }
 
             # Starting it again only finds the running console, without starting another process.
             & $env:EXE --no-browser --host 127.0.0.1
