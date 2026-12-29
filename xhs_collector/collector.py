@@ -221,6 +221,8 @@ class Collector(threading.Thread):
         if p.fuzzy_switch:
             self.log('模糊搜索已开启：帖子里有关键词的每个词就算匹配，不要求连在一起' if s['fuzzy_search']
                      else '模糊搜索已关闭：只搜索与关键词完全一致的说法')
+        if p.filter_switch and s['search_filters'] != p.clean_filters({}):
+            self.log(f'筛选条件已加到每个关键词后面，第一个实际搜索：{p.query(s["keywords"][0], s)}')
         if not s['dedupe']:
             self.log(f'去重已关闭：以前采过的{p.item}也会重新采集，并用最新数据覆盖原记录')
         if self.screening:

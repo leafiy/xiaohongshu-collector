@@ -93,6 +93,9 @@ class Platform:
     # Whether keywords can be searched loosely or as an exact phrase: setting fuzzy_search, on by
     # default (see query). The other sites match loosely by themselves and offer no choice.
     fuzzy_switch = False
+    # Whether search options can be chosen (setting search_filters, see clean_filters and query).
+    filter_switch = False
+    query_length = None       # longest query the site takes, options included
     unit = '条'               # what the interval and the batch count: '条' posts or '页' result pages
     batch_word = '采'         # 本批已采 N 条 / 本批已读 N 页
     batch_verb = '采集'       # 每采集 N 条 / 每读取 N 页
@@ -143,6 +146,10 @@ class Platform:
         """What to type into the site's search for a keyword."""
         return keyword
 
+    def clean_filters(self, value):
+        """The search options, fully checked; ValueError with a message for the user."""
+        return {}
+
     def post_url(self, hit):
         return hit['url']
 
@@ -183,7 +190,8 @@ class Platform:
             'batch_word': self.batch_word, 'batch_verb': self.batch_verb, 'next_text': self.next_text,
             'card_mode': self.card_mode, 'has_comments': self.has_comments,
             'has_author_profile': self.has_author_profile, 'video_switch': self.video_switch,
-            'ip_switch': self.ip_switch, 'fuzzy_switch': self.fuzzy_switch, 'folder': self.folder,
+            'ip_switch': self.ip_switch, 'fuzzy_switch': self.fuzzy_switch,
+            'filter_switch': self.filter_switch, 'folder': self.folder,
             'csv_name': self.csv_name, 'comment_csv_name': self.comment_csv_name,
             'sqlite_name': self.sqlite_name, 'mongo_default': self.mongo_default,
             'interval': self.interval, 'safe_interval': self.safe_interval, 'rest': list(self.rest),

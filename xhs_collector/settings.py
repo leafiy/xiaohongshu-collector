@@ -33,6 +33,7 @@ def platform_defaults(platform):
     return {
         'keywords': [],
         'fuzzy_search': platform.fuzzy_switch,
+        'search_filters': platform.clean_filters({}),
         'dedupe': True,
         'exclude_creators': False,
         'creator_followers': DEFAULT_CREATOR_FOLLOWERS,
@@ -160,14 +161,22 @@ def _collection(value):
     return name
 
 
+def _filters(platform, value):
+    try:
+        return platform.clean_filters(value)
+    except ValueError as exc:
+        raise SettingsError(str(exc)) from None
+
+
 def _platform_values(platform, values):
     """One platform's settings, fully checked."""
     unit = platform.unit
     rest_low, rest_high = platform.rest_range
-    return {
+    checked = {
         'keywords': parse_keywords(values['keywords'], platform.keyword_length),
         # Only X offers the choice; elsewhere the site decides how a keyword matches.
         'fuzzy_search': _flag(values['fuzzy_search'], '模糊搜索') and platform.fuzzy_switch,
+        'search_filters': _filters(platform, values['search_filters']),
         'dedupe': _flag(values['dedupe'], '去重'),
         'exclude_creators': _flag(values['exclude_creators'], '排除达人'),
         'creator_followers': _integer(values['creator_followers'], *CREATOR_FOLLOWERS, '达人粉丝数'),
@@ -191,6 +200,13 @@ def _platform_values(platform, values):
         'ip_location': _flag(values['ip_location'], '记录发布 IP 属地') and platform.ip_switch,
         'mongo_collection': _collection(values['mongo_collection']),
     }
+    if platform.query_length:
+        for keyword in checked['keywords']:
+            length = len(platform.query(keyword, checked))
+            if length > platform.query_length:
+                raise SettingsError(f'关键词「{keyword[:20]}」加上筛选条件共 {length} 字，超过 {platform.name} 的上限 '
+                                    f'{platform.query_length} 字，请删减关键词、排除词或指定账号')
+    return checked
 
 
 def validate(data, base=None):

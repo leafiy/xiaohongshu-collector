@@ -86,7 +86,7 @@ details[open].card > summary::after { content: "收起"; }
 .field:last-child { margin-bottom: 0; }
 .field > span, .label { font-size: 13px; color: var(--muted); }
 .hint { font-size: 12px; color: var(--faint); }
-input[type=text], input[type=number], input[type=datetime-local], textarea {
+input[type=text], input[type=number], input[type=datetime-local], input[type=date], textarea {
   width: 100%; border: 1px solid var(--line-strong); border-radius: 8px; background: #fff;
   padding: 7px 10px; outline: none; transition: border-color .15s, box-shadow .15s;
 }
@@ -108,6 +108,14 @@ input:focus, textarea:focus, select:focus { border-color: var(--focus); box-shad
 .sub .hint { display: block; margin-top: 6px; }
 .sub .tip { margin-top: 8px; font-size: 13px; color: var(--ok); display: flex; align-items: center; gap: 4px 8px; flex-wrap: wrap; }
 #restBox { margin-bottom: 14px; }
+.fold { margin: 4px 0 8px; }
+.fold > summary { cursor: pointer; font-weight: 550; padding: 4px 0; }
+.fold > summary span { color: var(--muted); font-weight: 400; font-size: 12px; }
+.fold > .sub { margin: 6px 0 0; }
+.ticks { gap: 8px 16px; margin-bottom: 14px; font-size: 13px; }
+.ticks input[type=checkbox] { width: 15px; height: 15px; vertical-align: -2px; accent-color: var(--ink); }
+.ticks input[type=number] { width: 76px; }
+#queryPreview { margin: 0 0 8px; }
 .divider { height: 1px; background: var(--line); margin: 6px 0; }
 
 .callout { font-size: 13px; border-radius: 8px; padding: 8px 12px; margin: -4px 0 14px; }
@@ -299,6 +307,54 @@ footer { max-width: 1200px; margin: 0 auto; padding: 0 24px 32px; color: var(--f
         <input id="fuzzy_search" data-setting type="checkbox">
         <span><b>模糊搜索</b><small id="fuzzyHint"></small></span>
       </label>
+      <div id="filterBox">
+        <details class="fold">
+          <summary>组合关键词：几种说法任选其一</summary>
+          <div class="sub">
+            <label class="field">
+              <span>帖子里出现下面任意一个（每行一个词或一句话）</span>
+              <textarea id="any1" rows="3" spellcheck="false" placeholder="my wife thinks&#10;my husband thinks"></textarea>
+            </label>
+            <label class="field">
+              <span>并且还要出现下面任意一个（可不填）</span>
+              <textarea id="any2" rows="2" spellcheck="false" placeholder="movie&#10;book"></textarea>
+            </label>
+            <button id="addCombo" class="btn small" type="button">添加到关键词</button>
+            <span class="hint">会在上面的关键词里增加一行。带空格的说法按原样连着搜，不会分开匹配</span>
+          </div>
+        </details>
+        <details id="filterFold" class="fold">
+          <summary>筛选条件<span id="filterCount"></span></summary>
+          <div class="sub">
+            <div class="grid2">
+              <label class="field"><span>语言</span>
+                <select id="f_lang" data-setting><option value="">不限</option><option value="zh">中文</option><option value="en">英语</option><option value="ja">日语</option><option value="ko">韩语</option><option value="es">西班牙语</option><option value="fr">法语</option><option value="de">德语</option><option value="pt">葡萄牙语</option><option value="ru">俄语</option><option value="ar">阿拉伯语</option><option value="id">印尼语</option><option value="th">泰语</option><option value="vi">越南语</option></select></label>
+              <label class="field"><span>内容类型</span>
+                <select id="f_media" data-setting><option value="">不限</option><option value="text">不带图片和视频</option><option value="media">带图片或视频</option><option value="images">带图片</option><option value="videos">带视频</option></select></label>
+              <label class="field"><span>从哪天开始</span><input id="f_since" data-setting type="date"></label>
+              <label class="field"><span>到哪天为止（含当天）</span><input id="f_until" data-setting type="date"></label>
+            </div>
+            <div class="inline ticks">
+              <label><input id="f_no_replies" data-setting type="checkbox"> 不要回复</label>
+              <label><input id="f_no_reposts" data-setting type="checkbox"> 不要转发</label>
+              <label><input id="f_no_quotes" data-setting type="checkbox"> 不要引用</label>
+              <label><input id="f_no_links" data-setting type="checkbox"> 不要带链接的</label>
+            </div>
+            <div class="inline ticks">
+              <label>点赞至少 <input id="f_min_likes" data-setting type="number" min="0" step="10" inputmode="numeric"></label>
+              <label>转发至少 <input id="f_min_reposts" data-setting type="number" min="0" step="10" inputmode="numeric"></label>
+              <label>回复至少 <input id="f_min_replies" data-setting type="number" min="0" step="10" inputmode="numeric"></label>
+            </div>
+            <label class="field"><span>排除词（出现其中任意一个就不要，用逗号隔开）</span>
+              <input id="f_exclude" data-setting type="text" spellcheck="false" autocomplete="off" placeholder="例如：广告，抽奖"></label>
+            <label class="field"><span>只看这些账号（填 @ 后面的用户名，用逗号隔开）</span>
+              <input id="f_accounts" data-setting type="text" spellcheck="false" autocomplete="off" placeholder="例如：NASA, SpaceX"></label>
+            <button id="clearFilters" class="btn small" type="button">清空筛选条件</button>
+            <span class="hint">对上面每个关键词都生效。关键词里已经写了同类条件的（如 lang:en），以关键词里写的为准</span>
+          </div>
+        </details>
+        <p id="queryPreview" class="note" hidden></p>
+      </div>
       <label class="check">
         <input id="dedupe" data-setting type="checkbox">
         <span><b>去重</b><small id="dedupeHint"></small></span>
@@ -687,10 +743,27 @@ function readCommon() {
     mongo_uri: $('mongo_uri').value.trim(),
   };
 }
+// Search options (X): field f_<name> holds option <name>.
+const FILTERS = ['lang', 'since', 'until', 'media', 'no_replies', 'no_reposts', 'no_quotes', 'no_links',
+  'min_likes', 'min_reposts', 'min_replies', 'exclude', 'accounts'];
+function readFilters() {
+  return Object.fromEntries(FILTERS.map((name) => {
+    const input = $('f_' + name);
+    return [name, input.type === 'checkbox' ? input.checked : input.type === 'number' ? number(input.id) || 0 : input.value.trim()];
+  }));
+}
+function fillFilters(values) {
+  for (const name of FILTERS) {
+    const input = $('f_' + name);
+    if (input.type === 'checkbox') input.checked = !!values[name];
+    else input.value = values[name] || (input.type === 'number' ? 0 : '');
+  }
+}
 function readPlatform() {
   return {
     keywords: $('keywords').value,
     fuzzy_search: $('fuzzy_search').checked,
+    search_filters: (site() || {}).filter_switch ? readFilters() : {},
     dedupe: $('dedupe').checked,
     exclude_creators: $('exclude_creators').checked,
     creator_followers: number('creator_followers'),
@@ -735,6 +808,7 @@ function fillForm() {
   const s = ui.draft.platforms[ui.tab];
   $('keywords').value = Array.isArray(s.keywords) ? s.keywords.join('\n') : s.keywords;
   $('fuzzy_search').checked = !!s.fuzzy_search;
+  fillFilters(s.search_filters || {});
   $('dedupe').checked = s.dedupe;
   $('exclude_creators').checked = s.exclude_creators;
   $('creator_followers').value = s.creator_followers;
@@ -780,6 +854,7 @@ function platformTexts(p) {
   const t = TEXT[p.key];
   const card = p.unit === '页';
   $('fuzzyRow').hidden = !p.fuzzy_switch;
+  $('filterBox').hidden = !p.filter_switch;
   $('fuzzyHint').textContent = t.fuzzy || '';
   $('dedupeHint').textContent = `跳过以前采过的${p.item}。关闭后会重新采集，并用最新数据覆盖原记录`;
   $('creatorHint').textContent = `不采粉丝多的作者发的${p.item}`;
@@ -816,11 +891,40 @@ function platformTexts(p) {
   $('nowLabel').textContent = p.card_mode ? '正在保存' : '正在采集';
   $('loginTitle').textContent = zh(`${p.name}登录`);
 }
+// What X will really be asked, worked out by the server from the form as edited.
+function previewQueries() {
+  clearTimeout(previewQueries.timer);
+  const key = ui.tab;
+  const line = $('queryPreview');
+  if (!(site() || {}).filter_switch) return;
+  const values = readPlatform();
+  const active = Object.values(values.search_filters).filter(Boolean).length;
+  $('filterCount').textContent = active ? `（已设 ${active} 项）` : '（未设置）';
+  if (!values.keywords.trim()) { line.hidden = true; return; }
+  const turn = previewQueries.turn = (previewQueries.turn || 0) + 1;
+  previewQueries.timer = setTimeout(async () => {
+    let queries = [], problem = '';
+    try {
+      queries = (await api('/api/preview', { platform: key, settings: { platforms: { [key]: values } } })).queries;
+    } catch (error) { problem = error.message; }
+    if (turn !== previewQueries.turn || key !== ui.tab) return;
+    line.hidden = !problem && !queries.length;
+    line.className = 'note' + (problem ? ' bad' : '');
+    if (problem) { line.textContent = problem; return; }
+    if (!queries.length) return;
+    const link = el('a', null, '在 X 上打开看看');
+    link.href = 'https://x.com/search?q=' + encodeURIComponent(queries[0]) + '&src=typed_query&f=live';
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    line.replaceChildren(`${queries.length > 1 ? `共 ${queries.length} 个关键词，第一个` : ''}实际搜索：`, el('b', null, queries[0]), ' ', link);
+  }, 400);
+}
 // Texts and boxes that follow the form's values.
 function syncForm() {
   const p = site();
   if (!p) return;
   const t = TEXT[p.key];
+  previewQueries();
   const storage = storageValue();
   $('mongoBox').hidden = storage !== 'mongo';
   $('fileHint').textContent = storage === 'mongo' ? 'MongoDB 模式下这里只用于存放图片和视频（未单独设置保存位置时）'
@@ -1288,6 +1392,31 @@ $('quit').onclick = () => busy($('quit'), async () => {
   $('quit').hidden = true;
   toast('程序已退出', 'ok');
 });
+
+// "a b" and c, one per line, become ("a b" OR c); a second list has to match as well.
+$('addCombo').onclick = () => {
+  const group = (id) => {
+    const items = [...new Set($(id).value.split('\n').map((line) => line.replace(/[",，;；]+/g, ' ').trim().replace(/\s+/g, ' ')).filter(Boolean))]
+      .map((item) => (/^[\p{L}\p{N}_]+$/u.test(item) && !/^(OR|AND)$/.test(item) ? item : `"${item}"`));
+    return items.length > 1 ? `(${items.join(' OR ')})` : items.join('');
+  };
+  const line = [group('any1'), group('any2')].filter(Boolean).join(' ');
+  if (!line) { toast('请先填写至少一个说法', 'error'); return; }
+  $('keywords').value = [$('keywords').value.trimEnd(), line].filter(Boolean).join('\n');
+  $('any1').value = $('any2').value = '';
+  const loose = $('fuzzy_search').checked;
+  $('fuzzy_search').checked = true;  // an exact search would quote the whole line
+  setDirty(true);
+  capture();
+  syncForm();
+  toast(loose ? '已添加到关键词' : '已添加到关键词，并打开了模糊搜索（组合关键词需要它）', 'ok');
+};
+$('clearFilters').onclick = () => {
+  fillFilters({});
+  setDirty(true);
+  capture();
+  syncForm();
+};
 
 $('restRecommend').onclick = () => {
   const p = site();

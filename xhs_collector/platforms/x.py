@@ -8,6 +8,7 @@ nor profiles. One "page" is one screen of results; the interval and the batch co
 import datetime as dt
 import time
 
+from . import x_search
 from .base import Platform, csv_row, https, matches
 
 POST_ID = r'\d{1,20}'
@@ -66,7 +67,9 @@ class X(Platform):
     card_mode = True
     video_switch = True
     fuzzy_switch = True
-    keyword_length = 500      # room for search operators; X itself takes about 512
+    filter_switch = True
+    query_length = 512
+    keyword_length = 500      # room for search operators
     unit = '页'
     batch_word = '读'
     batch_verb = '读取'
@@ -104,10 +107,13 @@ class X(Platform):
 
     def query(self, keyword, settings):
         """X finds posts holding every word, in any order and place; a quoted phrase only as written."""
-        if settings['fuzzy_search']:
-            return keyword
-        phrase = ' '.join(keyword.replace('"', ' ').split())
-        return f'"{phrase}"' if phrase else keyword
+        if not settings['fuzzy_search']:
+            phrase = ' '.join(keyword.replace('"', ' ').split())
+            keyword = f'"{phrase}"' if phrase else keyword
+        return x_search.build(keyword, settings['search_filters'])
+
+    def clean_filters(self, value):
+        return x_search.clean(value)
 
     def clean_hits(self, hits):
         clean = []

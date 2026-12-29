@@ -263,6 +263,12 @@ class App:
         finally:
             store.close()
 
+    def preview_queries(self, data):
+        """What the edited settings would search for, for the console: nothing is saved."""
+        site = _site(data)
+        run = config.run_settings(config.validate(data.get('settings') or {}, base=self.settings), site.key)
+        return {'queries': [site.query(keyword, run) for keyword in run['keywords']]}
+
     # ------------------------------------------------------------ scheduled starts
 
     def add_job(self, data):
@@ -380,6 +386,7 @@ class Handler(BaseHTTPRequestHandler):
     routes = {
         '/api/settings': 'save_settings', '/api/start': 'start', '/api/stop': 'stop',
         '/api/count': 'refresh_count', '/api/storage/test': 'test_storage',
+        '/api/preview': 'preview_queries',
         '/api/schedule/add': 'add_job', '/api/schedule/cancel': 'cancel_job',
         '/api/ego/check': 'ego_check', '/api/ego/open': 'ego_open', '/api/ego/login': 'ego_login',
         '/api/folder/open': 'folder_open', '/api/folder/pick': 'folder_pick', '/api/quit': 'quit',
